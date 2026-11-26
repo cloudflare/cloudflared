@@ -259,7 +259,7 @@ func (e *EdgeTunnelServer) Serve(ctx context.Context, connIndex uint8, protocolF
 		// retry policy once it has canceled this connection attempt.
 		return err
 	}
-	if errors.Is(err, connection.ErrRegionChanged) {
+	if classifyTunnelServeError(err) == restartGroup {
 		// The supervisor owns restarting all HA connections.
 		return connection.ErrRegionChanged
 	}
