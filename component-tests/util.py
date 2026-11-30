@@ -1,10 +1,11 @@
 import logging
 import os
 import platform
+import random
 import subprocess
 import threading
 from contextlib import contextmanager
-from time import sleep
+from time import monotonic, sleep
 import sys
 
 import pytest
@@ -13,7 +14,12 @@ import requests
 import yaml
 from retrying import retry
 
-from constants import METRICS_PORT, MAX_RETRIES, BACKOFF_SECS, DNS_BACKOFF_SECS, GRACEFUL_SHUTDOWN_TIMEOUT, READER_THREAD_JOIN_TIMEOUT
+from constants import METRICS_PORT, MAX_RETRIES, BACKOFF_SECS, DNS_BACKOFF_SECS, GRACEFUL_SHUTDOWN_TIMEOUT, READER_THREAD_JOIN_TIMEOUT, \
+    LOG_POLL_TIMEOUT, LOG_POLL_INTERVAL, QUICKTUNNEL_CREATE_MAX_ATTEMPTS, QUICKTUNNEL_CREATE_BACKOFF_SECS, \
+    QUICKTUNNEL_CREATE_MAX_BACKOFF_SECS, QUICKTUNNEL_READY_TIMEOUT_SECS
+
+QUICKTUNNEL_CREATED_MSG = b"quick Tunnel has been created"
+QUICKTUNNEL_RATE_LIMITED_MSG = b"quick tunnel provisioning failed with status 429"
 
 class CloudflaredProcess:
     """
@@ -143,7 +149,57 @@ def run_cloudflared_background(cmd, allow_input, capture_output):
     finally:
         if cfd:
             cfd.cleanup()
-    
+
+
+@contextmanager
+def start_quicktunnel(directory, config, cfd_args, cfd_pre_args=["tunnel"]):
+    """
+    Starts cloudflared with a quick tunnel in a background process. cloudflared
+    exits when the quick tunnel creation is rate limited, in which case it is
+    started again after an exponential back-off with jitter.
+    """
+    config_path = write_config(directory, config.full_config)
+    cmd = cloudflared_cmd(config, config_path, cfd_args, cfd_pre_args, root=False)
+
+    for attempt in range(1, QUICKTUNNEL_CREATE_MAX_ATTEMPTS + 1):
+        with run_cloudflared_background(cmd, allow_input=False, capture_output=True) as cfd:
+            if _wait_quicktunnel_created(cfd):
+                yield cfd
+                return
+
+        # The output is only complete once cleanup has drained the process pipes.
+        output = b"".join(cfd.stdout_lines)
+        assert QUICKTUNNEL_RATE_LIMITED_MSG in output, \
+            f"cloudflared exited with code {cfd.returncode} before creating the quick tunnel"
+
+        if attempt == QUICKTUNNEL_CREATE_MAX_ATTEMPTS:
+            break
+
+        backoff = min(QUICKTUNNEL_CREATE_MAX_BACKOFF_SECS, QUICKTUNNEL_CREATE_BACKOFF_SECS * 2 ** (attempt - 1))
+        backoff = random.uniform(backoff / 2, backoff)
+        LOGGER.warning(
+            f"Quick tunnel creation was rate limited (attempt {attempt}/{QUICKTUNNEL_CREATE_MAX_ATTEMPTS}), "
+            f"retrying in {backoff:.1f} seconds...")
+        sleep(backoff)
+
+    raise AssertionError(
+        f"Quick tunnel creation was still rate limited after {QUICKTUNNEL_CREATE_MAX_ATTEMPTS} attempts")
+
+
+def _wait_quicktunnel_created(cfd):
+    """
+    Returns True once cloudflared logs that the quick tunnel was created, or
+    False if cloudflared exits before that.
+    """
+    deadline = monotonic() + LOG_POLL_TIMEOUT
+    while monotonic() < deadline:
+        if any(QUICKTUNNEL_CREATED_MSG in line for line in list(cfd.stdout_lines)):
+            return True
+        if cfd.poll() is not None:
+            return False
+        sleep(LOG_POLL_INTERVAL)
+    raise AssertionError(f"cloudflared didn't create the quick tunnel within {LOG_POLL_TIMEOUT} seconds")
+
 
 def get_quicktunnel_url():
     quicktunnel_url = f'http://localhost:{METRICS_PORT}/quicktunnel'
@@ -162,7 +218,7 @@ def wait_quicktunnel_ready(url):
     sleep(DNS_BACKOFF_SECS)
     _wait_quicktunnel_ready(url)
 
-@retry(stop_max_attempt_number=MAX_RETRIES, wait_fixed=BACKOFF_SECS * 1000)
+@retry(stop_max_delay=QUICKTUNNEL_READY_TIMEOUT_SECS * 1000, wait_fixed=BACKOFF_SECS * 1000)
 def _wait_quicktunnel_ready(url):
     with requests.Session() as s:
         LOGGER.debug(f"Waiting for quick tunnel {url} to be reachable...")
