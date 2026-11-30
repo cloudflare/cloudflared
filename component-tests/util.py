@@ -16,7 +16,8 @@ from retrying import retry
 
 from constants import METRICS_PORT, MAX_RETRIES, BACKOFF_SECS, DNS_BACKOFF_SECS, GRACEFUL_SHUTDOWN_TIMEOUT, READER_THREAD_JOIN_TIMEOUT, \
     LOG_POLL_TIMEOUT, LOG_POLL_INTERVAL, QUICKTUNNEL_CREATE_MAX_ATTEMPTS, QUICKTUNNEL_CREATE_BACKOFF_SECS, \
-    QUICKTUNNEL_CREATE_MAX_BACKOFF_SECS, QUICKTUNNEL_READY_TIMEOUT_SECS
+    QUICKTUNNEL_CREATE_MAX_BACKOFF_SECS, QUICKTUNNEL_READY_TIMEOUT_SECS, \
+    SHUTDOWN_POLL_TIMEOUT, SHUTDOWN_POLL_INTERVAL, SHUTDOWN_POLL_REQUEST_TIMEOUT
 
 QUICKTUNNEL_CREATED_MSG = b"quick Tunnel has been created"
 QUICKTUNNEL_RATE_LIMITED_MSG = b"quick tunnel provisioning failed with status 429"
@@ -263,12 +264,12 @@ def _log_cloudflared_logs(cfd_logs):
             LOGGER.warning(line)
 
 
-@retry(stop_max_attempt_number=MAX_RETRIES, wait_fixed=BACKOFF_SECS * 1000)
+@retry(stop_max_delay=SHUTDOWN_POLL_TIMEOUT * 1000, wait_fixed=SHUTDOWN_POLL_INTERVAL * 1000)
 def check_tunnel_not_connected():
     url = f'http://localhost:{METRICS_PORT}/ready'
 
     try:
-        resp = requests.get(url, timeout=BACKOFF_SECS)
+        resp = requests.get(url, timeout=SHUTDOWN_POLL_REQUEST_TIMEOUT)
         assert resp.status_code == 503, f"Expect {url} returns 503, got {resp.status_code}"
         assert resp.json()[
             "readyConnections"] == 0, "Expected all connections to be terminated (pending reconnect)"
