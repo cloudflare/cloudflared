@@ -417,10 +417,28 @@ func TestServeControlStream(t *testing.T) {
 }
 
 func TestFailRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		code string
+		want error
+	}{
+		{"duplicate connection", DuplicateConnectionError, ErrDuplicateConnection},
+		{"connection limit exceeded", "RateLimitExceeded", ErrRateLimitExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testHTTP2RegistrationFailure(t, tc.code, tc.want)
+		})
+	}
+}
+
+func testHTTP2RegistrationFailure(t *testing.T, code string, want error) {
+	t.Helper()
 	http2Conn, edgeConn := newTestHTTP2Connection()
 
 	rpcClientFactory := mockRPCClientFactory{
-		shouldFail:   errors.New(DuplicateConnectionError),
+		shouldFail:   errors.New(code),
 		registered:   make(chan struct{}),
 		unregistered: make(chan struct{}),
 	}
@@ -441,11 +459,10 @@ func TestFailRegistration(t *testing.T) {
 	http2Conn.controlStreamHandler = controlStream
 
 	ctx, cancel := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	wg.Add(1)
+	defer cancel()
+	serveDone := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		_ = http2Conn.Serve(ctx)
+		serveDone <- http2Conn.Serve(ctx)
 	}()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost:8080/", nil)
@@ -459,9 +476,8 @@ func TestFailRegistration(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusBadGateway, resp.StatusCode)
 
-	require.ErrorIs(t, http2Conn.controlStreamErr, ErrDuplicateConnection)
 	cancel()
-	wg.Wait()
+	require.ErrorIs(t, <-serveDone, want)
 }
 
 func TestGracefulShutdownHTTP2(t *testing.T) {

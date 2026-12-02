@@ -37,6 +37,7 @@ func newConnectionGroupTestSupervisor(t *testing.T) *Supervisor {
 	s.config.ProtocolSelector = selector
 	s.config.HAConnections = 2
 	s.config.Retries = 1
+	s.tunnelsConnecting = make(map[int]chan struct{})
 	return s
 }
 
@@ -70,7 +71,6 @@ func startConnectionGroupTestWithFallback(t *testing.T, s *Supervisor, configure
 
 	s.gracefulShutdownC = g.shutdown
 	s.tunnelErrors = make(chan tunnelError)
-	s.tunnelsConnecting = make(map[int]chan struct{})
 	var attemptedSecond bool
 	s.edgeTunnelServer = connectionGroupTestServer(func(ctx context.Context, index uint8, fallback *protocolFallback, connected *signal.Signal) error {
 		// The first connection registers successfully and then exits cleanly.
@@ -124,6 +124,48 @@ func TestConnectionGroupWaitsAfterFallbackExhaustion(t *testing.T) {
 		}
 		g.cancel()
 		require.NoError(t, <-g.done)
+	})
+}
+
+func TestConnectionGroupStopsRateLimitedConnections(t *testing.T) {
+	t.Parallel()
+	s := newConnectionGroupTestSupervisor(t)
+	synctest.Test(t, func(t *testing.T) {
+		s.tunnelErrors = make(chan tunnelError)
+		loseFirstConnection := make(chan struct{})
+		attempts := make([]int, 2)
+		s.edgeTunnelServer = connectionGroupTestServer(func(ctx context.Context, index uint8, _ *protocolFallback, connected *signal.Signal) error {
+			attempts[index]++
+			if index == 0 {
+				connected.Notify()
+				select {
+				case <-loseFirstConnection:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return connection.ErrRateLimitExceeded
+		})
+		done := make(chan error, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { done <- s.runConnections(ctx, signal.New(make(chan struct{}))) }()
+		time.Sleep(registrationInterval + 2*tunnelRetryDuration)
+		synctest.Wait()
+		require.Equal(t, []int{1, 1}, attempts, "only the healthy connection should remain active")
+		select {
+		case err := <-done:
+			t.Fatalf("a rate-limited connection shut down a healthy connection: %v", err)
+		default:
+		}
+		close(loseFirstConnection)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, connection.ErrRateLimitExceeded)
+		default:
+			t.Fatal("expected the supervisor to exit after the last connection stopped")
+		}
 	})
 }
 
