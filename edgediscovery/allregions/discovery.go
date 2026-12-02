@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/pkg/errors"
@@ -26,6 +28,9 @@ const (
 	dotTimeout    = 15 * time.Second
 
 	logFieldAddress = "address"
+
+	// proxiedEdgePort is the edge port used when discovery is done by an HTTP proxy.
+	proxiedEdgePort = 7844
 )
 
 // Redeclare network functions so they can be overridden in tests.
@@ -81,6 +86,8 @@ type EdgeAddr struct {
 	TCP       *net.TCPAddr
 	UDP       *net.UDPAddr
 	IPVersion EdgeIPVersion
+	// Host is "host:port", set only when an HTTP proxy resolves the address; TCP and UDP are then placeholders.
+	Host string
 }
 
 // If the call to net.LookupSRV fails, try to fall back to DoT from Cloudflare directly.
@@ -196,6 +203,10 @@ func resolveSRV(srv *net.SRV) ([]*EdgeAddr, error) {
 // of the hostname's IP addresses.
 func ResolveAddrs(addrs []string, log *zerolog.Logger) (resolved []*EdgeAddr) {
 	for _, addr := range addrs {
+		if proxied, ok := proxiedEdgeAddr(addr); ok {
+			resolved = append(resolved, proxied)
+			continue
+		}
 		tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
 		if err != nil {
 			log.Error().Int(management.EventTypeKey, int(management.Cloudflared)).
@@ -220,4 +231,35 @@ func ResolveAddrs(addrs []string, log *zerolog.Logger) (resolved []*EdgeAddr) {
 		})
 	}
 	return
+}
+
+// proxyFromEnvironment is replaceable in tests.
+var proxyFromEnvironment = http.ProxyFromEnvironment
+
+// proxyConfigured reports whether connections to addr ("host:port") would go through an HTTP proxy
+// according to HTTPS_PROXY / NO_PROXY.
+func proxyConfigured(addr string) bool {
+	u, err := proxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: "https", Host: addr}})
+	return err == nil && u != nil
+}
+
+// proxiedEdgeAddr returns an EdgeAddr keeping the hostname when addr is reached through an HTTP proxy.
+func proxiedEdgeAddr(addr string) (*EdgeAddr, bool) {
+	if !proxyConfigured(addr) {
+		return nil, false
+	}
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, false
+	}
+	port, err := net.LookupPort("tcp", portStr)
+	if err != nil {
+		return nil, false
+	}
+	return &EdgeAddr{
+		TCP:       &net.TCPAddr{IP: net.IPv4zero, Port: port},
+		UDP:       &net.UDPAddr{IP: net.IPv4zero, Port: port},
+		IPVersion: V4,
+		Host:      addr,
+	}, true
 }
