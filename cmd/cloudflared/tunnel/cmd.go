@@ -30,6 +30,7 @@ import (
 	"github.com/cloudflare/cloudflared/credentials"
 	"github.com/cloudflare/cloudflared/diagnostic"
 	"github.com/cloudflare/cloudflared/edgediscovery"
+	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/ingress"
 	"github.com/cloudflare/cloudflared/logger"
 	"github.com/cloudflare/cloudflared/management"
@@ -423,7 +424,9 @@ func StartServer(
 	// Run connectivity pre-checks for cloudflared. This runs in a separate
 	// goroutine, as we want to keep initializing cloudflared while prechecks
 	// are running. Prechecks are controlled via DNS flag for remote kill-switch capability.
-	if !tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().SkipPrechecks && !c.Bool(cfdflags.NoPrechecks) {
+	// Prechecks dial the edge directly, which would report false failures behind an HTTP proxy.
+	if !tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().SkipPrechecks && !c.Bool(cfdflags.NoPrechecks) &&
+		!allregions.EdgeViaHTTPProxy(tunnelConfig.Region) {
 		go func() {
 			report := runPrechecks(c, log, tunnelConfig)
 			precheckReports.Set(report)
@@ -437,7 +440,7 @@ func StartServer(
 
 	serviceIP := c.String("service-op-ip")
 	if edgeAddrs, err := edgediscovery.ResolveEdge(log, tunnelConfig.Region, tunnelConfig.EdgeIPVersion); err == nil {
-		if serviceAddr, err := edgeAddrs.GetAddrForRPC(); err == nil {
+		if serviceAddr, err := edgeAddrs.GetAddrForRPC(); err == nil && serviceAddr.Host == "" {
 			serviceIP = serviceAddr.TCP.String()
 		}
 	}

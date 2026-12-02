@@ -149,6 +149,16 @@ func prepareTunnelConfig(
 		return nil, nil, err
 	}
 
+	if allregions.EdgeViaHTTPProxy(c.String(flags.Region)) {
+		// QUIC runs over UDP, which cannot go through an HTTP proxy.
+		switch transportProtocol {
+		case connection.AutoSelectFlag:
+			log.Info().Msg("HTTPS proxy configured: using http2 to connect to the Cloudflare edge")
+			transportProtocol = connection.HTTP2.String()
+		case connection.QUIC.String():
+			return nil, nil, fmt.Errorf("--protocol quic cannot be used through an HTTP proxy (HTTPS_PROXY); use http2")
+		}
+	}
 	protocolSelector, err := connection.NewProtocolSelector(transportProtocol, log)
 	if err != nil {
 		return nil, nil, err
