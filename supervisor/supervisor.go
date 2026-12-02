@@ -279,6 +279,13 @@ func (s *Supervisor) runConnections(ctx context.Context, connectedSignal *signal
 			}
 			s.log.ConnAwareLogger().Err(tunnelError.err).Int(connection.LogFieldConnIndex, tunnelError.index).Msg("Connection terminated")
 			if tunnelError.err != nil && !shuttingDown {
+				if action == stopConnection {
+					s.waitForNextTunnel(tunnelError.index)
+					if tunnelsActive == 0 && len(tunnelsWaiting) == 0 {
+						return tunnelError.err
+					}
+					continue
+				}
 				// restartGroup was handled above, so isRetryable only admits
 				// retryable exits that still have backoff budget left.
 				if !action.isRetryable(ctx, s.tunnelsProtocolFallback[tunnelError.index]) {

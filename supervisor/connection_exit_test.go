@@ -21,6 +21,7 @@ func TestClassifyTunnelServeError(t *testing.T) {
 	}{
 		{"graceful exit", nil, stopConnection},
 		{"wrapped region change", &connection.ControlStreamError{Cause: connection.ErrRegionChanged}, restartGroup},
+		{"rate-limited registration", &connection.ControlStreamError{Cause: connection.ErrRateLimitExceeded}, stopConnection},
 		{"ordinary failure", errors.New("connection lost"), retryConnection},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

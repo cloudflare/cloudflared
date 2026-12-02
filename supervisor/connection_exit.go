@@ -19,21 +19,20 @@ const unauthorizedRegistrationText = "Unauthorized"
 type supervisorAction uint8
 
 const (
-	// stopConnection means do not retry this slot. Serve returns nil after a
-	// graceful completion (including context cancellation), so there is nothing
-	// to reschedule.
+	// stopConnection means do not retry this slot after a graceful exit or a
+	// rate-limited registration.
 	stopConnection supervisorAction = iota
 	retryConnection
 	restartGroup
 )
 
 // classifyTunnelServeError maps the result of TunnelServer.Serve to the
-// supervisor's next action. A nil error means the connection completed
-// gracefully, so the supervisor stops instead of scheduling a retry.
+// supervisor's next action. A nil error or ErrRateLimitExceeded stops the
+// connection without scheduling a retry.
 // ErrRegionChanged requires restarting the entire HA group.
 func classifyTunnelServeError(err error) supervisorAction {
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, connection.ErrRateLimitExceeded):
 		return stopConnection
 	case errors.Is(err, connection.ErrRegionChanged):
 		return restartGroup
