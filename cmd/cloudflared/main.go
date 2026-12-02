@@ -16,6 +16,7 @@ import (
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/management"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/proxydns"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/tail"
+	"github.com/cloudflare/cloudflared/cmd/cloudflared/telemetry"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/tunnel"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/updater"
 	"github.com/cloudflare/cloudflared/config"
@@ -83,6 +84,7 @@ func main() {
 
 	See https://developers.cloudflare.com/cloudflare-one/connections/connect-apps for more in-depth documentation.`
 	app.Flags = flags()
+	app.Before = configureTelemetry
 	app.Action = action(graceShutdownC)
 	app.Commands = commands(cli.ShowVersion)
 
@@ -160,11 +162,25 @@ To determine if an update happened in a script, check for error code 11.`,
 
 func flags() []cli.Flag {
 	flags := tunnel.Flags()
-	return append(flags, access.Flags()...)
+	flags = append(flags, access.Flags()...)
+	return append(flags, noTelemetryFlag())
+}
+
+func noTelemetryFlag() cli.Flag {
+	return &cli.BoolFlag{
+		Name:    cfdflags.NoTelemetry,
+		Usage:   "Disable Sentry error reporting.",
+		EnvVars: []string{"NO_TELEMETRY"},
+	}
+}
+
+func configureTelemetry(c *cli.Context) error {
+	telemetry.SetDisabled(c.Bool(cfdflags.NoTelemetry))
+	return nil
 }
 
 func isEmptyInvocation(c *cli.Context) bool {
-	return c.NArg() == 0 && c.NumFlags() == 0
+	return c.NArg() == 0 && (c.NumFlags() == 0 || c.NumFlags() == 1 && c.IsSet(cfdflags.NoTelemetry))
 }
 
 func action(graceShutdownC chan struct{}) cli.ActionFunc {

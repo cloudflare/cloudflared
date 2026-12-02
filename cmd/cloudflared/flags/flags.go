@@ -126,6 +126,9 @@ const (
 	// NoAutoUpdate is the command line flag to disable cloudflared from checking for updates
 	NoAutoUpdate = "no-autoupdate"
 
+	// NoTelemetry is the command line flag to disable Sentry error reporting.
+	NoTelemetry = "no-telemetry"
+
 	// NoPrechecks is the command line flag to skip connectivity pre-checks at startup.
 	NoPrechecks = "no-prechecks"
 
