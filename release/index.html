@@ -1,7 +1,265 @@
 <!-- TODO(TUN-9963): Create pipeline to push this file to repo automatically -->
 
+<!doctype html>
 <html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cloudflare packages</title>
+    <style>
+        /* Design tokens follow developers.cloudflare.com (cloudflare-docs src/styles/globals.css and prose.css). */
+        :root {
+            color-scheme: light dark;
+
+            --background: oklch(0.99 0 0);
+            --foreground: oklch(0.21 0 0);
+            --card: oklch(1 0 0);
+            --muted: oklch(0.985 0 0);
+            --border: oklch(0.92 0 0);
+            --primary: oklch(0.55 0.17 38.8);
+            --info: oklch(0.45 0.18 255);
+            --info-muted: oklch(0.965 0.015 255);
+            --warning: oklch(0.48 0.15 65);
+            --warning-muted: oklch(0.97 0.02 70);
+
+            --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            --font-mono:
+                'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'Source Code Pro', Menlo, Consolas,
+                monospace;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --background: oklch(0.192 0 0);
+                --foreground: oklch(0.925 0.016 42.4);
+                --card: oklch(0.168 0 0);
+                --muted: oklch(0.264 0 0);
+                --border: oklch(0.285 0 0);
+                --primary: oklch(0.687 0.208 38.8);
+                --info: oklch(0.75 0.12 255);
+                --info-muted: oklch(0.17 0.03 260);
+                --warning: oklch(0.78 0.11 80);
+                --warning-muted: oklch(0.19 0.03 70);
+            }
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html {
+            overflow-x: clip;
+        }
+
+        body {
+            max-width: 52rem;
+            margin: 0 auto;
+            padding: 0 1.5rem 4rem;
+            background: var(--background);
+            color: var(--foreground);
+            font-family: var(--font-sans);
+            font-size: 1rem;
+            line-height: 1.75;
+            overflow-wrap: break-word;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        header {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            display: flex;
+            align-items: center;
+            height: 3.5rem;
+            margin: 0 calc(50% - 50vw) 2.5rem;
+            padding: 0 1.5rem;
+            border-bottom: 1px solid var(--border);
+            background: color-mix(in oklch, var(--card) 80%, transparent);
+            backdrop-filter: blur(16px);
+        }
+
+        header a[href] {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            color: var(--foreground);
+            text-decoration: none;
+        }
+
+        header a[href]:hover {
+            color: var(--primary);
+        }
+
+        header .logo {
+            height: 20px;
+            width: auto;
+        }
+
+        header .wordmark {
+            height: 11px;
+            width: auto;
+        }
+
+        h1,
+        h2,
+        h3 {
+            font-weight: 600;
+            line-height: 1.3;
+        }
+
+        a[name] {
+            scroll-margin-top: 5rem;
+        }
+
+        h1 {
+            margin: 0 0 1.25rem;
+            font-size: 2.1875rem;
+            letter-spacing: -0.025em;
+        }
+
+        h2 {
+            margin: 2.5rem 0 0;
+            font-size: 1.3rem;
+            letter-spacing: -0.015em;
+        }
+
+        h3 {
+            margin: 2rem 0 0;
+            font-size: 1.1rem;
+            letter-spacing: -0.01em;
+        }
+
+        p,
+        ul {
+            margin: 1.25rem 0 0;
+        }
+
+        ul {
+            padding-left: 1.25rem;
+        }
+
+        ul ul {
+            margin: 0;
+            list-style-type: circle;
+        }
+
+        li {
+            margin: 0.25rem 0;
+        }
+
+        a[href] {
+            color: var(--primary);
+            text-decoration: underline;
+            text-decoration-color: color-mix(in oklch, var(--primary) 40%, transparent);
+            text-underline-offset: 0.2em;
+        }
+
+        a[href]:hover {
+            text-decoration-color: var(--primary);
+        }
+
+        code {
+            padding: 0.125rem 0.375rem;
+            border: 1px solid var(--border);
+            border-radius: 0.375rem;
+            background: var(--muted);
+            font-family: var(--font-mono);
+            font-size: 0.875em;
+            font-variant-ligatures: none;
+        }
+
+        pre {
+            margin: 1.5rem 0;
+            padding: 0.75rem 1rem;
+            border: 1px solid var(--border);
+            border-radius: 0.5rem;
+            background: var(--card);
+            font-family: var(--font-mono);
+            font-size: 0.875rem;
+            font-variant-ligatures: none;
+            line-height: 1.625;
+            overflow-x: auto;
+        }
+
+        .notice {
+            margin-top: 1.25rem;
+            padding: 0.75rem 1rem;
+            border: 1px solid color-mix(in oklch, var(--info) 25%, transparent);
+            border-radius: 0.5rem;
+            background: var(--info-muted);
+        }
+
+        .notice > strong:first-child {
+            color: var(--info);
+        }
+
+        .notice ul {
+            margin-top: 0.5rem;
+        }
+
+        .warning {
+            margin-top: 1.25rem;
+            padding: 0.75rem 1rem;
+            border: 1px solid color-mix(in oklch, var(--warning) 25%, transparent);
+            border-radius: 0.5rem;
+            background: var(--warning-muted);
+        }
+
+        .warning > strong:first-child {
+            color: var(--warning);
+        }
+    </style>
+</head>
 <body>
+<header>
+<a href="https://developers.cloudflare.com/tunnel/downloads/" aria-label="Cloudflare Tunnel downloads">
+    <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 66 30" fill="none" aria-hidden="true">
+        <path
+            fill="#ff9910"
+            d="M53.12 13.125c6.997 0 12.668 5.708 12.668 12.75 0 1.255-.18 2.468-.516 3.614a.72.72 0 0 1-.694.511H46.953a.375.375 0 0 1-.348-.51l.337-.882c1.076-2.833 4.146-5.154 6.987-5.29l5.384-.277a.543.543 0 0 0 .514-.544.543.543 0 0 0-.51-.544l-5.056-.299c-2.718-.14-4.046-2.56-3.315-5.081l.842-2.902a.72.72 0 0 1 .646-.527q.34-.02.686-.019"
+        />
+        <path
+            fill="#ff5f08"
+            d="M35.609 0c7.295 0 13.424 5.025 15.157 11.824.073.285.05.586-.054.862l-1.388 3.677c-1.076 2.833-3.842 5.29-6.97 5.29l-24.105.278a.533.533 0 0 0-.525.535c0 .293.234.531.524.535l23.765.316c2.724 0 4.046 2.56 3.316 5.081l-.307 1.061a.75.75 0 0 1-.716.541H.964a.71.71 0 0 1-.718-.646 11 11 0 0 1-.034-.854c0-5.476 4.166-9.973 9.482-10.456a7.2 7.2 0 0 1-.167-1.544c0-3.935 3.17-7.125 7.08-7.125 1.555 0 2.994.506 4.162 1.362C22.849 4.497 28.707 0 35.609 0"
+        />
+    </svg>
+    <svg
+        class="wordmark"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 719 59"
+        fill="currentColor"
+        aria-hidden="true"
+    >
+        <path d="M77.1016 1.09961H92.7015V43.5996H119.802V57.1996H77.1016V1.09961Z" />
+        <path
+            d="M135.898 29.3V29.2C135.898 13.1 148.898 0 166.198 0C183.498 0 196.298 12.9 196.298 29V29.2C196.298 45.3 183.298 58.4 165.998 58.4C148.798 58.3 135.898 45.4 135.898 29.3ZM180.498 29.3V29.2C180.498 21.1 174.698 14.1 166.098 14.1C157.598 14.1 151.898 21 151.898 29.1V29.3C151.898 37.4 157.698 44.4 166.198 44.4C174.798 44.3 180.498 37.4 180.498 29.3Z"
+        />
+        <path
+            d="M215.398 32.5996V1.09961H231.198V32.2996C231.198 40.3996 235.298 44.1996 241.498 44.1996C247.698 44.1996 251.798 40.4996 251.798 32.6996V1.09961H267.598V32.1996C267.598 50.2996 257.298 58.1996 241.298 58.1996C225.398 58.2996 215.398 50.1996 215.398 32.5996Z"
+        />
+        <path
+            d="M291.398 1.09961H313.098C333.098 1.09961 344.798 12.5996 344.798 28.7996V28.9996C344.798 45.1996 332.998 57.1996 312.798 57.1996H291.498L291.398 1.09961ZM313.298 43.3996C322.598 43.3996 328.798 38.2996 328.798 29.1996V28.9996C328.798 19.9996 322.598 14.7996 313.298 14.7996H306.998V43.2996L313.298 43.3996Z"
+        />
+        <path
+            d="M367.297 1.09961H412.197V14.7996H382.797V24.2996H409.397V37.1996H382.797V57.1996H367.297V1.09961Z"
+        />
+        <path d="M433.797 1.09961H449.297V43.5996H476.497V57.1996H433.797V1.09961Z" />
+        <path
+            d="M517.097 0.699219H532.097L555.997 57.1992H539.297L535.197 47.1992H513.597L509.597 57.1992H493.297L517.097 0.699219ZM530.797 35.0992L524.597 19.1992L518.297 35.0992H530.797Z"
+        />
+        <path
+            d="M576 1.09961H602.5C611.1 1.09961 617 3.29962 620.8 7.19962C624.1 10.3996 625.8 14.6996 625.8 20.2996V20.4996C625.8 29.0996 621.2 34.7996 614.3 37.6996L627.7 57.2996H609.7L598.4 40.2996H591.6V57.2996H576.1L576 1.09961ZM601.8 28.0996C607.1 28.0996 610.1 25.4996 610.1 21.4996V21.1996C610.1 16.7996 606.9 14.5996 601.7 14.5996H591.5V28.0996H601.8Z"
+        />
+        <path
+            d="M648.203 1.09961H693.303V14.3996H663.603V22.7996H690.503V35.0996H663.603V43.9996H693.703V57.1996H648.203V1.09961Z"
+        />
+        <path
+            d="M43.1 35.9C40.9 40.8 36.3 44.3 30.3 44.3C21.8 44.3 16 37.2 16 29.2V29C16 20.9 21.7 14 30.2 14C36.6 14 41.5 17.9 43.5 23.3H59.9C57.3 9.9 45.5 0 30.3 0C13 0 0 13.1 0 29.2V29.4C0 45.5 12.8 58.4 30.1 58.4C44.9 58.4 56.5 48.8 59.5 36L43.1 35.9Z"
+        />
+    </svg>
+</a>
+</header>
+
 <h1>Cloudflare packages</h1>
 <ul>
     <li><a href="#cloudflared-packages">Cloudflared packages</a></li>
@@ -24,8 +282,8 @@
     <li><a href="#centos-stream">Centos Stream</a></li>
 </ul>
 
-<h3 style="color: #d9534f;">Warning: Public Key Rollover (30 October 2025)</h3>
-<p style="background-color: #fff3cd; border-left: 4px solid #ffc107; padding: 10px; margin: 10px 0;">
+<h3>Warning: Public Key Rollover (30 October 2025)</h3>
+<p class="warning">
     <strong>We have rolled our public key for package signing.</strong> If you are using RPM-based distributions (RHEL,
     CentOS, Amazon Linux, etc.) or Debian Trixie and have the old key installed, RPM/Deb packages will no longer work with the old key.
     Please update your repository configuration using the instructions below to ensure you can continue receiving
@@ -210,8 +468,8 @@ sudo dnf install cloudflared
     </li>
 </ul>
 
-<h3 style="color: #d9534f;">Warning: Public Key Rollover (30 October 2025)</h3>
-<p style="background-color: #fff3cd; border-left: 4px solid #ffc107; padding: 10px; margin: 10px 0;">
+<h3>Warning: Public Key Rollover (30 October 2025)</h3>
+<p class="warning">
     <strong>We have rolled our public key for package signing.</strong> If you are using RPM-based distributions (RHEL,
     CentOS, Amazon Linux, etc.) or Debian Trixie and have the old key installed, RPM/Deb packages will no longer work with the old key.
     Please update your repository configuration using the instructions below to ensure you can continue receiving
@@ -296,8 +554,8 @@ echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudf
 sudo apt-get update && sudo apt-get install gokeyless
 </pre>
 
-<h3 style="color: #17a2b8;">Important: RPM Repository Selection for Gokeyless</h3>
-<div style="background-color: #d1ecf1; border-left: 4px solid #17a2b8; padding: 10px; margin: 10px 0;">
+<h3>Important: RPM Repository Selection for Gokeyless</h3>
+<div class="notice">
     <strong>Gokeyless uses CGO for PKCS#11/HSM support</strong>, which creates glibc dependencies. We provide two RPM repositories:
     <ul>
         <li><code>rpm/</code> - For <strong>RHEL 9+, CentOS Stream 9, Amazon Linux 2023</strong> (glibc 2.34+)</li>
