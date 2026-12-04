@@ -644,3 +644,38 @@ func BenchmarkServeHTTPLargeFile(b *testing.B) {
 
 	benchmarkServeHTTP(b, test)
 }
+
+func TestWriteRespHeadersContentLengthByStatus(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		status     int
+		wantLength bool
+	}{
+		{"200 keeps content-length", http.StatusOK, true},
+		{"304 drops content-length", http.StatusNotModified, false},
+		{"204 drops content-length", http.StatusNoContent, false},
+		{"100 drops content-length", http.StatusContinue, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			log := zerolog.Nop()
+			rw, err := NewHTTP2RespWriter(&http.Request{Body: http.NoBody}, rec, TypeHTTP, &log)
+			require.NoError(t, err)
+
+			header := http.Header{}
+			header.Set("Content-Length", "42")
+			require.NoError(t, rw.WriteRespHeaders(tc.status, header))
+
+			if tc.wantLength {
+				assert.Equal(t, "42", rec.Header().Get("Content-Length"))
+			} else {
+				assert.Empty(t, rec.Header().Get("Content-Length"))
+			}
+			// The origin value must still reach the edge in the serialized user headers.
+			assert.NotEmpty(t, rec.Header().Get(CanonicalResponseUserHeaders))
+		})
+	}
+}

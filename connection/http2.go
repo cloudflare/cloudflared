@@ -206,6 +206,11 @@ type http2RespWriter struct {
 	log           *zerolog.Logger
 }
 
+// responseStatusAllowsBody reports whether a response with this status code can carry a body.
+func responseStatusAllowsBody(status int) bool {
+	return status >= http.StatusOK && status != http.StatusNoContent && status != http.StatusNotModified
+}
+
 func NewHTTP2RespWriter(r *http.Request, w http.ResponseWriter, connType Type, log *zerolog.Logger) (*http2RespWriter, error) {
 	flusher, isFlusher := w.(http.Flusher)
 	if !isFlusher {
@@ -250,9 +255,13 @@ func (rp *http2RespWriter) WriteRespHeaders(status int, header http.Header) erro
 		h2name := strings.ToLower(name)
 
 		if h2name == "content-length" {
-			// This header has meaning in HTTP/2 and will be used by the edge,
-			// so it should be sent *also* as an HTTP/2 response header.
-			dest[name] = values
+			// This header has meaning in HTTP/2 and will be used by the edge, so it should
+			// be sent *also* as an HTTP/2 response header, but only when the status can
+			// carry a body. A declared length on a bodyless response (1xx, 204, 304) never
+			// matches, and the edge answers 520.
+			if responseStatusAllowsBody(status) {
+				dest[name] = values
+			}
 		}
 
 		if h2name == tracing.IntCloudflaredTracingHeader {
