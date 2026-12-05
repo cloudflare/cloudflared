@@ -3,11 +3,9 @@ package supervisor
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/quic-go/quic-go"
 
 	"github.com/cloudflare/cloudflared/bootstrap"
 	"github.com/cloudflare/cloudflared/client"
@@ -276,36 +274,51 @@ func (s *Supervisor) runConnections(ctx context.Context, connectedSignal *signal
 		// (note that this may also be caused by context cancellation)
 		case tunnelError := <-s.tunnelErrors:
 			tunnelsActive--
-			if !shuttingDown && errors.Is(tunnelError.err, connection.ErrRegionChanged) {
+			action := classifyTunnelServeError(tunnelError.err)
+			if !shuttingDown && action == restartGroup {
 				// The deferred cleanup drains the entire group. The outer loop
 				// handles the restart instead of retrying this connection alone.
 				return connection.ErrRegionChanged
 			}
 			s.log.ConnAwareLogger().Err(tunnelError.err).Int(connection.LogFieldConnIndex, tunnelError.index).Msg("Connection terminated")
-			if tunnelError.err != nil && !shuttingDown {
-				// Make sure we don't continue if there is no more fallback allowed
-				if _, retry := s.tunnelsProtocolFallback[tunnelError.index].GetMaxBackoffDuration(ctx); !retry {
-					continue
-				}
-				if tunnelError.served {
-					// The edge keeps routing requests to this connection until it registers
-					// again, so reconnect a connection that was serving right away. Serve has
-					// already waited its per-connection backoff, and a reconnect that fails
-					// before registering goes through the shared backoff below.
-					go s.startTunnel(ctx, tunnelError.index, s.newConnectedTunnelSignal(tunnelError.index))
-					tunnelsActive++
-					continue
-				}
-				tunnelsWaiting = append(tunnelsWaiting, tunnelError.index)
-				s.waitForNextTunnel(tunnelError.index)
 
-				if backoffTimer == nil {
-					backoffTimer = backoff.BackoffTimer()
+			// A clean exit or shutdown never retries this slot; the group ends
+			// only once no other connection is still live.
+			if shuttingDown || tunnelError.err == nil {
+				if tunnelsActive == 0 {
+					s.log.ConnAwareLogger().Msg("no more connections active and exiting")
+					return nil
 				}
-			} else if tunnelsActive == 0 {
-				s.log.ConnAwareLogger().Msg("no more connections active and exiting")
-				// All connected tunnels exited gracefully, no more work to do
-				return nil
+				continue
+			}
+
+			if action == stopConnection {
+				s.waitForNextTunnel(tunnelError.index)
+				if tunnelsActive == 0 && len(tunnelsWaiting) == 0 {
+					return tunnelError.err
+				}
+				continue
+			}
+
+			// restartGroup was handled above, so isRetryable only admits
+			// retryable exits that still have backoff budget left.
+			if !action.isRetryable(ctx, s.tunnelsProtocolFallback[tunnelError.index]) {
+				continue
+			}
+			if tunnelError.served {
+				// The edge keeps routing requests to this connection until it registers
+				// again, so reconnect a connection that was serving right away. Serve has
+				// already waited its per-connection backoff, and a reconnect that fails
+				// before registering goes through the shared backoff below.
+				go s.startTunnel(ctx, tunnelError.index, s.newConnectedTunnelSignal(tunnelError.index))
+				tunnelsActive++
+				continue
+			}
+			tunnelsWaiting = append(tunnelsWaiting, tunnelError.index)
+			s.waitForNextTunnel(tunnelError.index)
+
+			if backoffTimer == nil {
+				backoffTimer = backoff.BackoffTimer()
 			}
 		// Backoff was set and its timer expired
 		case <-backoffTimer:
@@ -408,74 +421,11 @@ func (s *Supervisor) startFirstTunnel(
 	for {
 		started = time.Now()
 		err = s.edgeTunnelServer.Serve(ctx, firstConnIndex, protocolFallback, connectedSignal)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			return
-		}
-		if errors.Is(err, connection.ErrRegionChanged) {
-			// Restarting only the first connection would leave the rest of the
-			// HA group using the old region. Let the supervisor restart them all.
-			return
-		}
-		// Make sure we don't continue if there is no more fallback allowed
-		if _, retry := protocolFallback.GetMaxBackoffDuration(ctx); !retry {
-			return
-		}
-		// Try again for Unauthorized errors because we hope them to be
-		// transient due to edge propagation lag on new Tunnels.
-		if strings.Contains(err.Error(), "Unauthorized") {
-			continue
-		}
-		if registrationErr, ok := errors.AsType[connection.ServerRegisterTunnelError](err); ok {
-			if registrationErr.Permanent {
-				return
-			}
-			continue
-		}
-		if _, ok := errors.AsType[edgediscovery.ErrNoAddressesLeft](err); ok {
-			// If your provided addresses are not available, we will keep trying regardless.
-			if !isStaticEdge {
-				return
-			}
-			continue
-		}
-		if !isRetryableStartupError(err) {
-			// Non-retryable errors should bail startup
+		action := classifyTunnelServeError(err)
+		if !action.isRetryable(ctx, protocolFallback) || !action.isStartupRetryable(err, isStaticEdge) {
 			return
 		}
 	}
-}
-
-// isRetryableStartupError reports whether the first tunnel connection should keep
-// retrying for the given error. Wrapped connection errors are classified by their inner type.
-func isRetryableStartupError(err error) bool {
-	if errors.Is(err, connection.ErrDuplicateConnection) {
-		return true
-	}
-	if _, ok := errors.AsType[*quic.IdleTimeoutError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*quic.ApplicationError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[edgediscovery.DialError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.EdgeQuicDialError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.ControlStreamError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.StreamListenerError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.DatagramManagerError](err); ok {
-		return true
-	}
-	return false
 }
 
 // startTunnel starts a new tunnel connection. The resulting error will be sent on

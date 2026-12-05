@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -37,9 +38,12 @@ func (f tunnelTestFeatures) Snapshot() features.FeatureSnapshot {
 	return features.FeatureSnapshot{DatagramVersion: features.DatagramV3, FeaturesList: f.featuresList}
 }
 
-type tunnelTestRegistrationServer struct{}
+type tunnelTestRegistrationServer struct{ registrationErr error }
 
-func (tunnelTestRegistrationServer) RegisterConnection(context.Context, pogs.TunnelAuth, uuid.UUID, byte, *pogs.ConnectionOptions) (*pogs.ConnectionDetails, error) {
+func (s tunnelTestRegistrationServer) RegisterConnection(context.Context, pogs.TunnelAuth, uuid.UUID, byte, *pogs.ConnectionOptions) (*pogs.ConnectionDetails, error) {
+	if s.registrationErr != nil {
+		return nil, s.registrationErr
+	}
 	return &pogs.ConnectionDetails{UUID: uuid.New(), Location: "test", TunnelIsRemotelyManaged: true}, nil
 }
 
@@ -122,7 +126,7 @@ func TestServeQUICRegionChange(t *testing.T) {
 
 			// Use a local QUIC peer that completes registration, then closes with
 			// either the region-change code or an unrelated application error.
-			listener, tlsConfig := newTestQUICRegionChangePeer(t)
+			listener, tlsConfig := newTestQUICPeer(t)
 			connected := signal.New(make(chan struct{}))
 			edgeDone := make(chan error, 1)
 			go func() {
@@ -166,7 +170,57 @@ func TestServeQUICRegionChange(t *testing.T) {
 	}
 }
 
-func newTestQUICRegionChangePeer(t *testing.T) (*quic.Listener, *tls.Config) {
+func TestQUICRegistrationRateLimitExceeded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	listener, tlsConfig := newTestQUICPeer(t)
+	edgeDone := make(chan struct{})
+	go func() {
+		defer close(edgeDone)
+		conn, err := listener.Accept(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		stream, err := conn.AcceptStream(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		server := tunnelrpc.NewRegistrationServer(tunnelTestRegistrationServer{registrationErr: errors.New("RateLimitExceeded")})
+		// The client closes the RPC stream after reading the rejection.
+		_ = server.Serve(ctx, stream)
+	}()
+	defer func() {
+		cancel()
+		<-edgeDone
+	}()
+
+	server := newTestQUICEdgeTunnelServer(t, listener.Addr().String(), tlsConfig, nil)
+	var logs bytes.Buffer
+	log := zerolog.New(zerolog.SyncWriter(&logs))
+	server.config.Log = &log
+	server.connAwareLogger = server.connAwareLogger.ReplaceLogger(&log)
+	connected := signal.New(make(chan struct{}))
+	fallback := &protocolFallback{retry.NewBackoff(1, time.Minute, false), connection.QUIC, false}
+	err := server.Serve(ctx, 0, fallback, connected)
+
+	require.ErrorIs(t, err, connection.ErrRateLimitExceeded)
+	var registrationErr connection.ServerRegisterTunnelError
+	require.ErrorAs(t, err, &registrationErr)
+	require.True(t, registrationErr.Permanent, "rate-limited registrations must not be retried")
+	require.NoError(t, ctx.Err(), "the rejection should return without waiting for retry backoff")
+	require.NotContains(t, logs.String(), "Retrying connection")
+	require.Contains(t, logs.String(), "Register tunnel error from server side")
+	require.Contains(t, logs.String(), "RateLimitExceeded: tunnel connection limit exceeded")
+	select {
+	case <-connected.Wait():
+		t.Fatal("rejected registration must not signal that the connection is ready")
+	default:
+	}
+}
+
+func newTestQUICPeer(t *testing.T) (*quic.Listener, *tls.Config) {
 	t.Helper()
 
 	certServer := httptest.NewTLSServer(nil)
