@@ -137,16 +137,27 @@ func TestDeprecatedFeaturesRemoved(t *testing.T) {
 	require.Empty(t, snapshot.FeaturesList)
 }
 
-func TestRegionalizationOptIn(t *testing.T) {
+func TestTunnelBootstrapOptIn(t *testing.T) {
 	t.Parallel()
 
-	logger := zerolog.Nop()
-	resolver := &staticResolver{record: featuresRecord{}}
-	selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, []string{"support_regionalization"}, false, time.Hour)
-	require.NoError(t, err)
-	snapshot := selector.Snapshot()
-	require.Equal(t, []string{"support_regionalization"}, snapshot.FeaturesList)
-	require.True(t, snapshot.SupportsRegionalization())
+	for _, tc := range []struct {
+		name        string
+		cli         []string
+		wantEnabled bool
+	}{
+		{name: "default off"},
+		{name: "opted in", cli: []string{"support_tunnel_bootstrap"}, wantEnabled: true},
+		{name: "old name does not opt in", cli: []string{"support_regionalization"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := zerolog.Nop()
+			resolver := &staticResolver{record: featuresRecord{}}
+			selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, tc.cli, false, time.Hour)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnabled, selector.Snapshot().SupportsTunnelBootstrap())
+		})
+	}
 }
 
 func TestRefreshFeaturesRecord(t *testing.T) {

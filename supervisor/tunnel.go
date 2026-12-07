@@ -664,7 +664,7 @@ func (e *EdgeTunnelServer) serveQUIC(
 
 	// Serve the TunnelConnection
 	err = tunnelConn.Serve(ctx)
-	if connOptions.FeatureSnapshot.SupportsRegionalization() {
+	if connOptions.FeatureSnapshot.SupportsTunnelBootstrap() {
 		err = mapQUICCloseError(err)
 	}
 	return err, false

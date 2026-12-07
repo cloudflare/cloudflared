@@ -6,7 +6,7 @@ const (
 	FeatureDatagramV2      = "support_datagram_v2"
 	FeaturePostQuantum     = "postquantum"
 	FeatureDatagramV3_2    = "support_datagram_v3_2"
-	FeatureRegionalization = "support_regionalization"
+	FeatureTunnelBootstrap = "support_tunnel_bootstrap"
 
 	// Legacy features that the edge universally supports and no longer requires to be advertised (TUN-10904).
 	DeprecatedFeatureSerializedHeaders = "serialized_headers"  // Deprecated: TUN-10904
@@ -48,9 +48,9 @@ type FeatureSnapshot struct {
 	SkipPrechecks bool
 }
 
-// SupportsRegionalization reports whether the connection advertises regionalization support.
-func (s FeatureSnapshot) SupportsRegionalization() bool {
-	return slices.Contains(s.FeaturesList, FeatureRegionalization)
+// SupportsTunnelBootstrap reports whether the connector opts in to tunnel bootstrap.
+func (s FeatureSnapshot) SupportsTunnelBootstrap() bool {
+	return slices.Contains(s.FeaturesList, FeatureTunnelBootstrap)
 }
 
 type PostQuantumMode uint8
