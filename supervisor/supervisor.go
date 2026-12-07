@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,11 +26,9 @@ const (
 	registrationInterval = time.Second
 )
 
-// regionalizedProtocols lists protocols whose TLS server names are refreshed
-// from bootstrap metadata after an account region change.
-var regionalizedProtocols = []connection.Protocol{
-	connection.QUIC,
-}
+// regionalizedProtocols lists the protocols whose SNIs are refreshed after
+// an account region change. Startup bootstrap fetches both QUIC and HTTP/2 SNIs.
+var regionalizedProtocols = []connection.Protocol{connection.QUIC}
 
 // Supervisor manages non-declarative tunnels. Establishes TCP connections with the edge, and
 // reconnects them if they disconnect.
@@ -53,7 +52,7 @@ type Supervisor struct {
 }
 
 type bootstrapFetcher interface {
-	FetchMetadata(context.Context, connection.Credentials, *client.Config) (*bootstrap.Response, error)
+	FetchMetadata(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error)
 }
 
 var errEarlyShutdown = errors.New("shutdown started")
@@ -141,6 +140,19 @@ func (s *Supervisor) Run(
 	// Setup DNS Resolver refresh
 	go s.config.OriginDNSService.StartRefreshLoop(ctx)
 
+	// Read the opt-in once, before starting any edge connection. The Worker
+	// authenticates named tunnel credentials; quick tunnels do not bootstrap.
+	if s.config.NamedTunnel != nil && !s.config.NamedTunnel.IsQuickTunnel() && s.config.connectionFeatures().SupportsTunnelBootstrap() {
+		// The Worker is authoritative for both SNIs, so wait for a valid
+		// response or shutdown before attempting either protocol.
+		if err := s.refreshBootstrap(ctx, connection.ProtocolList...); err != nil {
+			if errors.Is(err, errEarlyShutdown) {
+				return nil
+			}
+			return fmt.Errorf("fetch startup bootstrap metadata: %w", err)
+		}
+	}
+
 	return s.runWithRegionChanges(ctx, connectedSignal)
 }
 
@@ -169,7 +181,9 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 		nextRegionChange = time.Now().Add(tunnelRetryDuration)
 		s.log.Logger().Info().Msg("Account region changed; restarting tunnel connections")
 
-		if err := s.handleRegionChange(ctx); err != nil {
+		// Region-change refresh only applies to QUIC. Preserve the HTTP/2
+		// SNI from startup until the full refresh is implemented (TUN-11529).
+		if err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
 			if errors.Is(err, errEarlyShutdown) || ctx.Err() != nil {
 				return nil
 			}
@@ -192,10 +206,9 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 	}
 }
 
-// handleRegionChange runs only after runConnections has drained every old
-// connection. It waits for usable bootstrap metadata before replacing the
-// TLS configs for the next connection group.
-func (s *Supervisor) handleRegionChange(ctx context.Context) error {
+// refreshBootstrap replaces TLS configs before the first connection group or
+// after the previous group has drained. Reconnects reuse those configs.
+func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) error {
 	ctx, cancel := context.WithCancel(ctx)
 	shutdownDone := make(chan struct{})
 	defer func() {
@@ -211,16 +224,14 @@ func (s *Supervisor) handleRegionChange(ctx context.Context) error {
 		}
 	}()
 
-	result, err := s.bootstrapClient.FetchMetadata(ctx, s.config.NamedTunnel.Credentials, s.config.ClientConfig)
+	result, err := s.bootstrapClient.FetchMetadata(ctx, s.config.NamedTunnel.Credentials, s.config.ClientConfig, protocols...)
 	if ctx.Err() != nil {
 		return errEarlyShutdown
 	}
 	if err != nil {
 		return err
 	}
-	// Regionalization currently applies only to QUIC. Preserve the HTTP/2
-	// fallback configuration and the --region edge discovery setting.
-	for _, protocol := range regionalizedProtocols {
+	for _, protocol := range protocols {
 		config, ok := s.config.EdgeTLSConfigs[protocol]
 		serverName := result.SNI[protocol.String()]
 		if !ok || serverName == "" {

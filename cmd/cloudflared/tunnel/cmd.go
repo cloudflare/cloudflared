@@ -407,9 +407,8 @@ func StartServer(
 	observer := connection.NewObserver(log)
 
 	// Send Quick Tunnel URL to UI if applicable
-	quickTunnelURL := namedTunnel.QuickTunnelUrl
-	if quickTunnelURL != "" {
-		observer.SendURL(quickTunnelURL)
+	if namedTunnel.IsQuickTunnel() {
+		observer.SendURL(namedTunnel.QuickTunnelUrl)
 	}
 
 	tunnelConfig, orchestratorConfig, err := prepareTunnelConfig(ctx, c, info, log, observer, namedTunnel)
@@ -431,7 +430,7 @@ func StartServer(
 	}
 
 	// Disable ICMP packet routing for quick tunnels
-	if quickTunnelURL != "" {
+	if namedTunnel.IsQuickTunnel() {
 		tunnelConfig.ICMPRouterServer = nil
 	}
 
@@ -509,7 +508,7 @@ func StartServer(
 		metricsConfig := metrics.Config{
 			ReadyServer:         readinessServer,
 			DiagnosticHandler:   diagnosticHandler,
-			QuickTunnelHostname: quickTunnelURL,
+			QuickTunnelHostname: namedTunnel.QuickTunnelUrl,
 			Orchestrator:        orchestrator,
 		}
 		errC <- metrics.ServeMetrics(metricsListener, ctx, metricsConfig, log)

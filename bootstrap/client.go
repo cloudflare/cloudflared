@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +23,11 @@ import (
 )
 
 const (
-	globalBaseURL       = "https://api.cftunnel.com"
-	fedBaseURL          = "https://api.fed.cftunnel.com"
-	bootstrapPath       = "v1/tunnel/bootstrap"
+	globalBaseURL = "https://api.cftunnel.com"
+	fedBaseURL    = "https://api.fed.cftunnel.com"
+
+	// POST /v1/bootstrap is defined by the tunnel-api-worker OpenAPI contract.
+	bootstrapPath       = "v1/bootstrap"
 	bootstrapClientType = "cloudflared"
 	responseLimit       = 64 * 1024
 )
@@ -86,14 +89,14 @@ func newClient(baseURL string, maxBackoffRetries uint, log *zerolog.Logger) *Cli
 	}
 }
 
-// FetchMetadata fetches usable QUIC bootstrap metadata, retrying until
+// FetchMetadata fetches bootstrap metadata for the requested protocols, retrying until
 // validation succeeds or the context is canceled.
-func (c *Client) FetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config) (*Response, error) {
+func (c *Client) FetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config, protocols ...connection.Protocol) (*Response, error) {
 	backoff := retry.NewBackoff(c.maxBackoffRetries, retry.DefaultBaseTime, true)
 	for ctx.Err() == nil {
 		result, err := c.fetchMetadata(ctx, creds, config)
 		if err == nil {
-			err = result.Validate(creds)
+			err = result.Validate(creds, protocols...)
 		}
 		recordAttempt(ctx, err)
 		if ctx.Err() != nil {
@@ -102,7 +105,7 @@ func (c *Client) FetchMetadata(ctx context.Context, creds connection.Credentials
 		if err == nil {
 			return result, nil
 		}
-		c.log.Warn().Err(err).Msg("unable to refresh bootstrap after account region change")
+		c.log.Warn().Err(err).Msg("unable to fetch tunnel bootstrap metadata")
 		if !backoff.Backoff(ctx) {
 			break
 		}
@@ -160,16 +163,22 @@ func (c *Client) fetchMetadata(ctx context.Context, creds connection.Credentials
 	return &result, nil
 }
 
-// Validate checks that the response is usable for reconnecting the given tunnel over QUIC.
-func (r *Response) Validate(creds connection.Credentials) error {
+// Validate checks the tunnel identity and the SNI for each requested protocol.
+// With no protocols specified, it checks the QUIC SNI.
+func (r *Response) Validate(creds connection.Credentials, protocols ...connection.Protocol) error {
 	if r == nil {
 		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap response is missing")}
 	}
 	if r.AccountTag != creds.AccountTag || r.TunnelID != creds.TunnelID {
 		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap identity does not match tunnel")}
 	}
-	if r.SNI[connection.QUIC.String()] == "" {
-		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap response is missing QUIC SNI")}
+	if len(protocols) == 0 {
+		protocols = []connection.Protocol{connection.QUIC}
+	}
+	for _, protocol := range protocols {
+		if r.SNI[protocol.String()] == "" {
+			return bootstrapErrorf(outcomeValidationError, "bootstrap response is missing %s SNI", strings.ToUpper(protocol.String()))
+		}
 	}
 	return nil
 }

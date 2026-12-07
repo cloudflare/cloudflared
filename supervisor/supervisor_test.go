@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -17,14 +18,20 @@ import (
 	"github.com/cloudflare/cloudflared/bootstrap"
 	"github.com/cloudflare/cloudflared/client"
 	"github.com/cloudflare/cloudflared/connection"
+	"github.com/cloudflare/cloudflared/features"
+	"github.com/cloudflare/cloudflared/ingress/origins"
 	"github.com/cloudflare/cloudflared/signal"
 )
 
-type bootstrapFetcherFunc func(context.Context, connection.Credentials, *client.Config) (*bootstrap.Response, error)
+type bootstrapFetcherFunc func(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error)
 
-func (f bootstrapFetcherFunc) FetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config) (*bootstrap.Response, error) {
-	return f(ctx, creds, config)
+func (f bootstrapFetcherFunc) FetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config, protocols ...connection.Protocol) (*bootstrap.Response, error) {
+	return f(ctx, creds, config, protocols...)
 }
+
+type startupFeatures features.FeatureSnapshot
+
+func (f startupFeatures) Snapshot() features.FeatureSnapshot { return features.FeatureSnapshot(f) }
 
 type regionChangeTunnelServer func(context.Context, uint8, *signal.Signal) error
 
@@ -87,6 +94,100 @@ func setBootstrapFetcher(t *testing.T, s *Supervisor, fetch bootstrapFetcherFunc
 	s.bootstrapClient = fetch
 }
 
+func newStartupBootstrapSupervisor(t *testing.T, snapshot startupFeatures, fetch bootstrapFetcherFunc) (*Supervisor, *tls.Config) {
+	t.Helper()
+
+	s := newTestSupervisor(t, nil)
+	s.config.HAConnections = 1
+	selector, err := connection.NewProtocolSelector("quic", s.log.Logger())
+	require.NoError(t, err)
+	s.config.ProtocolSelector = selector
+	s.config.OriginDNSService = origins.NewStaticDNSResolverService(nil, nil, s.log.Logger(), nil)
+	base := &tls.Config{ServerName: "default.example", NextProtos: []string{"test"}}
+	s.config.EdgeTLSConfigs = map[connection.Protocol]*tls.Config{connection.QUIC: base, connection.HTTP2: base}
+	setBootstrapFetcher(t, s, fetch)
+	s.config.ClientConfig, err = client.NewConfig("test", "test", snapshot)
+	require.NoError(t, err)
+	return s, base
+}
+
+func TestStartupBootstrap(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, responseQUIC, responseHTTP2 string
+	}{
+		{name: "legacy SNIs", responseQUIC: "quic.cftunnel.com", responseHTTP2: "h2.cftunnel.com"},
+		{name: "new SNIs", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var requests, attempts int
+			var s *Supervisor
+			fetch := func(_ context.Context, creds connection.Credentials, config *client.Config, protocols ...connection.Protocol) (*bootstrap.Response, error) {
+				requests++
+				assert.Zero(t, attempts, "bootstrap must run before the first edge attempt")
+				assert.ElementsMatch(t, []connection.Protocol{connection.QUIC, connection.HTTP2}, protocols)
+				assert.Equal(t, s.config.NamedTunnel.Credentials, creds)
+				assert.Same(t, s.config.ClientConfig, config)
+				return &bootstrap.Response{SNI: map[string]string{"quic": tc.responseQUIC, "http2": tc.responseHTTP2}}, nil
+			}
+			s, base := newStartupBootstrapSupervisor(t, startupFeatures{FeaturesList: []string{features.FeatureTunnelBootstrap}}, fetch)
+
+			s.edgeTunnelServer = regionChangeTunnelServer(func(_ context.Context, _ uint8, connected *signal.Signal) error {
+				attempts++
+				assert.Equal(t, 1, requests)
+				assert.Equal(t, tc.responseQUIC, s.config.EdgeTLSConfigs[connection.QUIC].ServerName)
+				assert.Equal(t, tc.responseHTTP2, s.config.EdgeTLSConfigs[connection.HTTP2].ServerName)
+				assert.Equal(t, base.NextProtos, s.config.EdgeTLSConfigs[connection.QUIC].NextProtos)
+				if attempts == 1 {
+					return &connection.ControlStreamError{Cause: connection.ErrDuplicateConnection}
+				}
+				connected.Notify()
+				return nil
+			})
+			require.NoError(t, s.Run(t.Context(), signal.New(make(chan struct{}))))
+			require.Equal(t, 2, attempts, "the second connection attempt must reuse the startup settings")
+			require.Equal(t, 1, requests)
+			require.Equal(t, "default.example", base.ServerName)
+		})
+	}
+}
+
+func TestStartupSkipsBootstrap(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		snapshot       startupFeatures
+		quickTunnelURL string
+	}{
+		{name: "flag off", snapshot: startupFeatures{}, quickTunnelURL: ""},
+		{name: "quick tunnel", snapshot: startupFeatures{FeaturesList: []string{features.FeatureTunnelBootstrap}}, quickTunnelURL: "test.trycloudflare.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fetch := func(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error) {
+				return nil, errors.New("unexpected bootstrap request")
+			}
+			s, base := newStartupBootstrapSupervisor(t, tc.snapshot, fetch)
+			s.config.NamedTunnel.QuickTunnelUrl = tc.quickTunnelURL
+			var attempts int
+			s.edgeTunnelServer = regionChangeTunnelServer(func(_ context.Context, _ uint8, connected *signal.Signal) error {
+				attempts++
+				assert.Same(t, base, s.config.EdgeTLSConfigs[connection.QUIC])
+				assert.Same(t, base, s.config.EdgeTLSConfigs[connection.HTTP2])
+				connected.Notify()
+				return nil
+			})
+			require.NoError(t, s.Run(t.Context(), signal.New(make(chan struct{}))))
+			require.Equal(t, 1, attempts)
+		})
+	}
+}
+
 func TestRegionChangeDrainsHAAndRefreshesOnce(t *testing.T) {
 	t.Parallel()
 
@@ -120,7 +221,8 @@ func TestRegionChangeDrainsHAAndRefreshesOnce(t *testing.T) {
 			// Bootstrap must run once, after the original group has drained and
 			// before either replacement connection starts.
 			var refreshes atomic.Int32
-			setBootstrapFetcher(t, s, func(_ context.Context, creds connection.Credentials, _ *client.Config) (*bootstrap.Response, error) {
+			setBootstrapFetcher(t, s, func(_ context.Context, creds connection.Credentials, _ *client.Config, protocols ...connection.Protocol) (*bootstrap.Response, error) {
+				assert.Equal(t, []connection.Protocol{connection.QUIC}, protocols)
 				assert.Zero(t, oldActive.Load(), "bootstrap must follow complete old-group teardown")
 				assert.Equal(t, int32(haConnections), calls.Load(), "no new connection may start before bootstrap")
 				refreshes.Add(1)
@@ -164,7 +266,7 @@ func TestRegionChangeShutdownInterruptsBootstrap(t *testing.T) {
 			s.config.ProtocolSelector = selector
 			s.gracefulShutdownC = shutdown
 			var requested bool
-			setBootstrapFetcher(t, s, func(fetchCtx context.Context, _ connection.Credentials, _ *client.Config) (*bootstrap.Response, error) {
+			setBootstrapFetcher(t, s, func(fetchCtx context.Context, _ connection.Credentials, _ *client.Config, _ ...connection.Protocol) (*bootstrap.Response, error) {
 				requested = true
 				if graceful {
 					close(shutdown)
@@ -192,7 +294,7 @@ func TestRegionChangeRestartInterval(t *testing.T) {
 		defer cancel()
 		s.config.NamedTunnel = &connection.TunnelProperties{}
 		s.config.HAConnections = 1
-		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config) (*bootstrap.Response, error) {
+		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error) {
 			return &bootstrap.Response{SNI: map[string]string{"quic": "edge.example"}}, nil
 		})
 		selector, err := connection.NewProtocolSelector("quic", s.log.Logger())
@@ -233,7 +335,7 @@ func TestRegionChangeCancellationInterruptsRestartDelay(t *testing.T) {
 		defer cancel()
 		s.config.NamedTunnel = &connection.TunnelProperties{}
 		s.config.HAConnections = 1
-		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config) (*bootstrap.Response, error) {
+		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error) {
 			return &bootstrap.Response{SNI: map[string]string{"quic": "edge.example"}}, nil
 		})
 		selector, err := connection.NewProtocolSelector("quic", s.log.Logger())
@@ -273,7 +375,7 @@ func TestRegionChangeGracefulShutdownInterruptsRestartDelay(t *testing.T) {
 		s.gracefulShutdownC = shutdown
 		s.config.NamedTunnel = &connection.TunnelProperties{}
 		s.config.HAConnections = 1
-		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config) (*bootstrap.Response, error) {
+		s.bootstrapClient = bootstrapFetcherFunc(func(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error) {
 			return &bootstrap.Response{SNI: map[string]string{"quic": "edge.example"}}, nil
 		})
 		selector, err := connection.NewProtocolSelector("quic", s.log.Logger())
