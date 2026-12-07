@@ -57,7 +57,7 @@ func fetchTestBody(t *testing.T, config *client.Config, creds connection.Credent
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/v1/tunnel/bootstrap", r.URL.Path)
+		assert.Equal(t, "/v1/bootstrap", r.URL.Path)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		assert.Equal(t, userAgent, r.Header.Get("User-Agent"))
 		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
@@ -152,9 +152,9 @@ func TestFetchUsesDeploymentFromCredentialEndpoint(t *testing.T) {
 		endpoint string
 		wantURL  string
 	}{
-		{"default", "", "https://api.cftunnel.com/v1/tunnel/bootstrap"},
-		{"fed", credentials.FedEndpoint, "https://api.fed.cftunnel.com/v1/tunnel/bootstrap"},
-		{"other endpoint", "custom", "https://api.cftunnel.com/v1/tunnel/bootstrap"},
+		{"default", "", "https://api.cftunnel.com/v1/bootstrap"},
+		{"fed", credentials.FedEndpoint, "https://api.fed.cftunnel.com/v1/bootstrap"},
+		{"other endpoint", "custom", "https://api.cftunnel.com/v1/bootstrap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -187,17 +187,18 @@ func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 			case 1:
 				return bootstrapTestResponse(http.StatusServiceUnavailable, ""), nil
 			case 2:
-				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`"}`), nil
-			default:
 				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`","sni":{"quic":"ch.example"}}`), nil
+			default:
+				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`","sni":{"quic":"ch.example","http2":"h2.ch.example"}}`), nil
 			}
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{})
+		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{}, connection.QUIC, connection.HTTP2)
 		require.NoError(t, err)
 		require.Equal(t, 3, attempts, "the backoff cap must not limit the number of attempts")
 		require.Equal(t, "ch.example", result.SNI["quic"])
+		require.Equal(t, "h2.ch.example", result.SNI["http2"])
 	})
 	for outcome, count := range before {
 		require.InDelta(t, count+1, attemptCount(t, outcome), 0, outcome)
