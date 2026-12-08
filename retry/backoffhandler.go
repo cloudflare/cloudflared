@@ -53,6 +53,10 @@ func NewBackoff(maxRetries uint, baseTime time.Duration, retryForever bool) Back
 	}
 }
 
+// GetMaxBackoffDuration returns the next backoff duration and whether another
+// retry is allowed. It follows the same retry-limit and grace-period logic as
+// Backoff without mutating the handler. ok is false once the retry limit is
+// reached or ctx is done.
 func (b BackoffHandler) GetMaxBackoffDuration(ctx context.Context) (time.Duration, bool) {
 	// Follows the same logic as Backoff, but without mutating the receiver.
 	// This select has to happen first to reflect the actual behaviour of the Backoff function.

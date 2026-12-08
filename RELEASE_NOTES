@@ -1,3 +1,27 @@
+2026.12.0
+- 2026-12-03 TUN-11560: Run push-github in CI image with openssh-client
+- 2026-12-03 chore: Update Google Distroless image digests
+- 2026-12-02 TUN-11063: Add rate limit error
+- 2026-12-02 TUN-11063: Flatten supervisor tunnel error handling
+- 2026-11-30 TUN-11509: Deflake quick tunnel component tests
+- 2026-11-30 fix: Poll tunnel disconnection more often in termination tests
+- 2026-11-30 TUN-11469: Report Windows memory diagnostics in kilobytes
+- 2026-11-26 TUN-11367: Extract supervisor connection exit policy
+- 2026-11-24 TUN-11062: Refresh bootstrap before reconnecting after region changes
+- 2026-11-24 chore: Bump gobwas/ws and gorilla/websocket
+- 2026-11-24 TUN-11366: Add bootstrap metrics
+
+2026.11.2
+- 2026-11-23 TUN-11396: Bump golang.org/x/net and golang.org/x/crypto
+- 2026-11-23 chore: Update Google Distroless image digests
+- 2026-11-20 TUN-11362: Read the whole protocol version of a tunnel stream
+
+2026.11.1
+- 2026-11-17 TUN-11062: Reconnect on account region changes
+- 2026-11-17 chore: Update base images to latest versions
+- 2026-11-16 VULN-187395: Bump OpenTelemetry to 1.47.0
+- 2026-11-16 fix: Allow quick tunnels to fall back to HTTP/2
+
 2026.11.0
 - 2026-11-12 TUN-11065: Run Windows CI on production runners
 - 2026-11-12 chore: Bump golang to 1.27.4

@@ -62,6 +62,10 @@ type TunnelProperties struct {
 	QuickTunnelAuthorizer HTTPRequestAuthorizer
 }
 
+func (t *TunnelProperties) IsQuickTunnel() bool {
+	return t.QuickTunnelUrl != ""
+}
+
 // Credentials are stored in the credentials file and contain all info needed to run a tunnel.
 type Credentials struct {
 	AccountTag   string
@@ -111,7 +115,8 @@ type ClassicTunnelProperties struct {
 	UseReconnectToken bool
 }
 
-// Type indicates the connection type of the  connection.
+// Type identifies the traffic or control operation carried by an
+// edge-to-cloudflared request.
 type Type int
 
 const (

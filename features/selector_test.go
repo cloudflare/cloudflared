@@ -61,10 +61,9 @@ func TestFeaturePrecedenceEvaluationPostQuantum(t *testing.T) {
 		expectedVersion  PostQuantumMode
 	}{
 		{
-			name:             "default",
-			cli:              false,
-			expectedFeatures: []string{},
-			expectedVersion:  PostQuantumPrefer,
+			name:            "default",
+			cli:             false,
+			expectedVersion: PostQuantumPrefer,
 		},
 		{
 			name:             "user_specified",
@@ -96,11 +95,10 @@ func TestFeaturePrecedenceEvaluationDatagramVersion(t *testing.T) {
 		expectedVersion  DatagramVersion
 	}{
 		{
-			name:             "default",
-			cli:              []string{},
-			remote:           featuresRecord{},
-			expectedFeatures: []string{},
-			expectedVersion:  DatagramV2,
+			name:            "default",
+			cli:             []string{},
+			remote:          featuresRecord{},
+			expectedVersion: DatagramV2,
 		},
 		{
 			name:             "user_specified_v2",
@@ -137,6 +135,29 @@ func TestDeprecatedFeaturesRemoved(t *testing.T) {
 	require.NoError(t, err)
 	snapshot := selector.Snapshot()
 	require.Empty(t, snapshot.FeaturesList)
+}
+
+func TestTunnelBootstrapOptIn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		cli         []string
+		wantEnabled bool
+	}{
+		{name: "default off"},
+		{name: "opted in", cli: []string{"support_tunnel_bootstrap"}, wantEnabled: true},
+		{name: "old name does not opt in", cli: []string{"support_regionalization"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := zerolog.Nop()
+			resolver := &staticResolver{record: featuresRecord{}}
+			selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, tc.cli, false, time.Hour)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnabled, selector.Snapshot().SupportsTunnelBootstrap())
+		})
+	}
 }
 
 func TestRefreshFeaturesRecord(t *testing.T) {

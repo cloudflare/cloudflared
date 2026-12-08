@@ -3,12 +3,13 @@ package supervisor
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/quic-go/quic-go"
 
+	"github.com/cloudflare/cloudflared/bootstrap"
+	"github.com/cloudflare/cloudflared/client"
 	"github.com/cloudflare/cloudflared/connection"
 	"github.com/cloudflare/cloudflared/edgediscovery"
 	"github.com/cloudflare/cloudflared/orchestration"
@@ -25,6 +26,10 @@ const (
 	registrationInterval = time.Second
 )
 
+// regionalizedProtocols lists the protocols whose SNIs are refreshed after
+// an account region change. Startup bootstrap fetches both QUIC and HTTP/2 SNIs.
+var regionalizedProtocols = []connection.Protocol{connection.QUIC}
+
 // Supervisor manages non-declarative tunnels. Establishes TCP connections with the edge, and
 // reconnects them if they disconnect.
 type Supervisor struct {
@@ -32,6 +37,7 @@ type Supervisor struct {
 	orchestrator            *orchestration.Orchestrator
 	edgeIPs                 *edgediscovery.Edge
 	edgeTunnelServer        TunnelServer
+	bootstrapClient         bootstrapFetcher
 	tunnelErrors            chan tunnelError
 	tunnelsConnecting       map[int]chan struct{}
 	tunnelsProtocolFallback map[int]*protocolFallback
@@ -43,6 +49,10 @@ type Supervisor struct {
 	log *ConnAwareLogger
 
 	gracefulShutdownC <-chan struct{}
+}
+
+type bootstrapFetcher interface {
+	FetchMetadata(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error)
 }
 
 var errEarlyShutdown = errors.New("shutdown started")
@@ -64,6 +74,13 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Cap the group size only once. Edge addresses remain assigned across
+	// restarts, so AvailableAddrs excludes addresses used by the previous group.
+	availableAddrs := edgeIPs.AvailableAddrs()
+	if config.HAConnections > availableAddrs {
+		config.Log.Info().Msgf("%d HA connections were requested but the maximum available is %d.", config.HAConnections, availableAddrs)
+		config.HAConnections = availableAddrs
 	}
 
 	tracker := tunnelstate.NewConnTracker(config.Log)
@@ -89,11 +106,17 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 		connAwareLogger:   log,
 	}
 
+	var credentialEndpoint string
+	if config.NamedTunnel != nil {
+		credentialEndpoint = config.NamedTunnel.Credentials.Endpoint
+	}
+
 	return &Supervisor{
 		config:                  config,
 		orchestrator:            orchestrator,
 		edgeIPs:                 edgeIPs,
 		edgeTunnelServer:        &edgeTunnelServer,
+		bootstrapClient:         bootstrap.NewClient(credentialEndpoint, config.Retries, log.Logger()),
 		tunnelErrors:            make(chan tunnelError),
 		tunnelsConnecting:       map[int]chan struct{}{},
 		tunnelsProtocolFallback: map[int]*protocolFallback{},
@@ -117,7 +140,127 @@ func (s *Supervisor) Run(
 	// Setup DNS Resolver refresh
 	go s.config.OriginDNSService.StartRefreshLoop(ctx)
 
-	if err := s.initialize(ctx, connectedSignal); err != nil {
+	// Read the opt-in once, before starting any edge connection. The Worker
+	// authenticates named tunnel credentials; quick tunnels do not bootstrap.
+	if s.config.NamedTunnel != nil && !s.config.NamedTunnel.IsQuickTunnel() && s.config.connectionFeatures().SupportsTunnelBootstrap() {
+		// The Worker is authoritative for both SNIs, so wait for a valid
+		// response or shutdown before attempting either protocol.
+		if err := s.refreshBootstrap(ctx, connection.ProtocolList...); err != nil {
+			if errors.Is(err, errEarlyShutdown) {
+				return nil
+			}
+			return fmt.Errorf("fetch startup bootstrap metadata: %w", err)
+		}
+	}
+
+	return s.runWithRegionChanges(ctx, connectedSignal)
+}
+
+// runWithRegionChanges runs the tunnel connections until shutdown. On an account
+// region change, it waits for all connections to stop and refreshes bootstrap
+// metadata before reconnecting.
+func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *signal.Signal) error {
+	var nextRegionChange time.Time
+	for {
+		err := s.runConnections(ctx, connectedSignal)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !errors.Is(err, connection.ErrRegionChanged) {
+			return err
+		}
+		// Handle the first change immediately, but rate-limit repeated changes.
+		// The old HA group is already drained while we wait.
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.gracefulShutdownC:
+			return nil
+		case <-time.After(time.Until(nextRegionChange)):
+		}
+		nextRegionChange = time.Now().Add(tunnelRetryDuration)
+		s.log.Logger().Info().Msg("Account region changed; restarting tunnel connections")
+
+		// Region-change refresh only applies to QUIC. Preserve the HTTP/2
+		// SNI from startup until the full refresh is implemented (TUN-11529).
+		if err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
+			if errors.Is(err, errEarlyShutdown) || ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+
+		// runConnections has drained the old group, so no connection goroutine
+		// can still use this map or notify the previous group's signal.
+		s.tunnelsConnecting = make(map[int]chan struct{})
+		s.nextConnectedSignal = nil
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.gracefulShutdownC:
+			return nil
+		default:
+		}
+		regionChangeRestarts.Inc()
+	}
+}
+
+// refreshBootstrap replaces TLS configs before the first connection group or
+// after the previous group has drained. Reconnects reuse those configs.
+func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) error {
+	ctx, cancel := context.WithCancel(ctx)
+	shutdownDone := make(chan struct{})
+	defer func() {
+		cancel()
+		<-shutdownDone
+	}()
+	go func() {
+		defer close(shutdownDone)
+		select {
+		case <-s.gracefulShutdownC:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	result, err := s.bootstrapClient.FetchMetadata(ctx, s.config.NamedTunnel.Credentials, s.config.ClientConfig, protocols...)
+	if ctx.Err() != nil {
+		return errEarlyShutdown
+	}
+	if err != nil {
+		return err
+	}
+	for _, protocol := range protocols {
+		config, ok := s.config.EdgeTLSConfigs[protocol]
+		serverName := result.SNI[protocol.String()]
+		if !ok || serverName == "" {
+			continue
+		}
+
+		clone := config.Clone()
+		clone.ServerName = serverName
+		s.config.EdgeTLSConfigs[protocol] = clone
+	}
+	return nil
+}
+
+// runConnections owns one HA connection group. Every exit cancels and drains
+// that group before the supervisor can refresh configuration or start another.
+func (s *Supervisor) runConnections(ctx context.Context, connectedSignal *signal.Signal) error {
+	ctx, cancel := context.WithCancel(ctx)
+	tunnelsActive := 0
+	defer func() {
+		cancel()
+		// Each started tunnel sends one result before exiting. Wait for all
+		// outstanding results before reusing connection state in the next group.
+		for ; tunnelsActive > 0; tunnelsActive-- {
+			<-s.tunnelErrors
+		}
+	}()
+	var err error
+	tunnelsActive, err = s.initialize(ctx, connectedSignal)
+	if err != nil {
 		if err == errEarlyShutdown {
 			return nil
 		}
@@ -125,7 +268,6 @@ func (s *Supervisor) Run(
 		return err
 	}
 	var tunnelsWaiting []int
-	tunnelsActive := s.config.HAConnections
 
 	backoff := retry.NewBackoff(s.config.Retries, tunnelRetryDuration, true)
 	var backoffTimer <-chan time.Time
@@ -135,31 +277,47 @@ func (s *Supervisor) Run(
 		select {
 		// Context cancelled
 		case <-ctx.Done():
-			for tunnelsActive > 0 {
-				<-s.tunnelErrors
-				tunnelsActive--
-			}
 			return nil
 		// startTunnel completed with a response
 		// (note that this may also be caused by context cancellation)
 		case tunnelError := <-s.tunnelErrors:
 			tunnelsActive--
+			action := classifyTunnelServeError(tunnelError.err)
+			if !shuttingDown && action == restartGroup {
+				// The deferred cleanup drains the entire group. The outer loop
+				// handles the restart instead of retrying this connection alone.
+				return connection.ErrRegionChanged
+			}
 			s.log.ConnAwareLogger().Err(tunnelError.err).Int(connection.LogFieldConnIndex, tunnelError.index).Msg("Connection terminated")
-			if tunnelError.err != nil && !shuttingDown {
-				// Make sure we don't continue if there is no more fallback allowed
-				if _, retry := s.tunnelsProtocolFallback[tunnelError.index].GetMaxBackoffDuration(ctx); !retry {
-					continue
-				}
-				tunnelsWaiting = append(tunnelsWaiting, tunnelError.index)
-				s.waitForNextTunnel(tunnelError.index)
 
-				if backoffTimer == nil {
-					backoffTimer = backoff.BackoffTimer()
+			// A clean exit or shutdown never retries this slot; the group ends
+			// only once no other connection is still live.
+			if shuttingDown || tunnelError.err == nil {
+				if tunnelsActive == 0 {
+					s.log.ConnAwareLogger().Msg("no more connections active and exiting")
+					return nil
 				}
-			} else if tunnelsActive == 0 {
-				s.log.ConnAwareLogger().Msg("no more connections active and exiting")
-				// All connected tunnels exited gracefully, no more work to do
-				return nil
+				continue
+			}
+
+			if action == stopConnection {
+				s.waitForNextTunnel(tunnelError.index)
+				if tunnelsActive == 0 && len(tunnelsWaiting) == 0 {
+					return tunnelError.err
+				}
+				continue
+			}
+
+			// restartGroup was handled above, so isRetryable only admits
+			// retryable exits that still have backoff budget left.
+			if !action.isRetryable(ctx, s.tunnelsProtocolFallback[tunnelError.index]) {
+				continue
+			}
+			tunnelsWaiting = append(tunnelsWaiting, tunnelError.index)
+			s.waitForNextTunnel(tunnelError.index)
+
+			if backoffTimer == nil {
+				backoffTimer = backoff.BackoffTimer()
 			}
 		// Backoff was set and its timer expired
 		case <-backoffTimer:
@@ -181,39 +339,45 @@ func (s *Supervisor) Run(
 	}
 }
 
-// Returns nil if initialization succeeded, else the initialization error.
-// Attempts here will be made to connect one tunnel, if successful, it will
-// connect the available tunnels up to config.HAConnections.
+// initialize connects the first tunnel, then starts the remaining HA connections.
+// It returns the number of active tunnels still to be drained and any initialization error.
+//
+// Graceful shutdown leaves ctx active, so both the first-connection wait and HA
+// registration delays must also watch gracefulShutdownC. This matters on initial
+// startup and when a region change sends us through initialization again: the
+// runConnections shutdown loop is not running yet. Returning errEarlyShutdown
+// lets runConnections cancel and drain the started tunnels without waiting for
+// initialization to finish or starting the remaining HA connections.
 func (s *Supervisor) initialize(
 	ctx context.Context,
 	connectedSignal *signal.Signal,
-) error {
-	availableAddrs := s.edgeIPs.AvailableAddrs()
-	if s.config.HAConnections > availableAddrs {
-		s.log.Logger().Info().Msgf("You requested %d HA connections but I can give you at most %d.", s.config.HAConnections, availableAddrs)
-		s.config.HAConnections = availableAddrs
-	}
+) (int, error) {
 	s.tunnelsProtocolFallback[0] = &protocolFallback{
 		retry.NewBackoff(s.config.Retries, retry.DefaultBaseTime, true),
 		s.config.ProtocolSelector.Current(),
 		false,
 	}
 
-	go s.startFirstTunnel(ctx, connectedSignal)
+	// Each group must await its own first connection, even if the daemon's
+	// one-time connected signal was already notified by an earlier group.
+	firstConnected := signal.New(make(chan struct{}))
+	go s.startFirstTunnel(ctx, firstConnected)
 
 	// Wait for response from first tunnel before proceeding to attempt other HA edge tunnels
 	select {
 	case <-ctx.Done():
-		<-s.tunnelErrors
-		return ctx.Err()
+		return 1, ctx.Err()
 	case tunnelError := <-s.tunnelErrors:
-		return tunnelError.err
+		// The first tunnel's result was already consumed, so nothing remains to drain.
+		return 0, tunnelError.err
 	case <-s.gracefulShutdownC:
-		return errEarlyShutdown
-	case <-connectedSignal.Wait():
+		return 1, errEarlyShutdown
+	case <-firstConnected.Wait():
+		connectedSignal.Notify()
 	}
 
 	// At least one successful connection, so start the rest
+	active := 1
 	for i := 1; i < s.config.HAConnections; i++ {
 		s.tunnelsProtocolFallback[i] = &protocolFallback{
 			retry.NewBackoff(s.config.Retries, retry.DefaultBaseTime, true),
@@ -222,9 +386,16 @@ func (s *Supervisor) initialize(
 			false,
 		}
 		go s.startTunnel(ctx, i, s.newConnectedTunnelSignal(i))
-		time.Sleep(registrationInterval)
+		active++
+		select {
+		case <-ctx.Done():
+			return active, ctx.Err()
+		case <-s.gracefulShutdownC:
+			return active, errEarlyShutdown
+		case <-time.After(registrationInterval):
+		}
 	}
-	return nil
+	return active, nil
 }
 
 // startTunnel starts the first tunnel connection. The resulting error will be sent on
@@ -243,69 +414,11 @@ func (s *Supervisor) startFirstTunnel(
 	// If the first tunnel disconnects, keep restarting it.
 	for {
 		err = s.edgeTunnelServer.Serve(ctx, firstConnIndex, s.tunnelsProtocolFallback[firstConnIndex], connectedSignal)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			return
-		}
-		// Make sure we don't continue if there is no more fallback allowed
-		if _, retry := s.tunnelsProtocolFallback[firstConnIndex].GetMaxBackoffDuration(ctx); !retry {
-			return
-		}
-		// Try again for Unauthorized errors because we hope them to be
-		// transient due to edge propagation lag on new Tunnels.
-		if strings.Contains(err.Error(), "Unauthorized") {
-			continue
-		}
-		if registrationErr, ok := errors.AsType[connection.ServerRegisterTunnelError](err); ok {
-			if registrationErr.Permanent {
-				return
-			}
-			continue
-		}
-		if _, ok := errors.AsType[edgediscovery.ErrNoAddressesLeft](err); ok {
-			// If your provided addresses are not available, we will keep trying regardless.
-			if !isStaticEdge {
-				return
-			}
-			continue
-		}
-		if !isRetryableStartupError(err) {
-			// Non-retryable errors should bail startup
+		action := classifyTunnelServeError(err)
+		if !action.isRetryable(ctx, s.tunnelsProtocolFallback[firstConnIndex]) || !action.isStartupRetryable(err, isStaticEdge) {
 			return
 		}
 	}
-}
-
-// isRetryableStartupError reports whether the first tunnel connection should keep
-// retrying for the given error. Wrapped connection errors are classified by their inner type.
-func isRetryableStartupError(err error) bool {
-	if errors.Is(err, connection.ErrDuplicateConnection) {
-		return true
-	}
-	if _, ok := errors.AsType[*quic.IdleTimeoutError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*quic.ApplicationError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[edgediscovery.DialError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.EdgeQuicDialError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.ControlStreamError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.StreamListenerError](err); ok {
-		return true
-	}
-	if _, ok := errors.AsType[*connection.DatagramManagerError](err); ok {
-		return true
-	}
-	return false
 }
 
 // startTunnel starts a new tunnel connection. The resulting error will be sent on
