@@ -3,8 +3,10 @@ package features
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -142,23 +144,87 @@ func TestTunnelBootstrapOptIn(t *testing.T) {
 
 	for _, tc := range []struct {
 		name        string
+		record      string
 		cli         []string
 		wantEnabled bool
 	}{
-		{name: "default off"},
-		{name: "opted in", cli: []string{"support_tunnel_bootstrap"}, wantEnabled: true},
-		{name: "old name does not opt in", cli: []string{"support_regionalization"}},
+		{name: "missing field", record: `{}`},
+		{name: "zero percent", record: `{"support_tunnel_bootstrap":0}`},
+		{name: "outside rollout", record: `{"support_tunnel_bootstrap":74}`},
+		{name: "inside rollout", record: `{"support_tunnel_bootstrap":75}`, wantEnabled: true},
+		{name: "CLI overrides zero percent", record: `{"support_tunnel_bootstrap":0}`, cli: []string{FeatureTunnelBootstrap}, wantEnabled: true},
+		{name: "CLI and DNS opt in", record: `{"support_tunnel_bootstrap":100}`, cli: []string{FeatureTunnelBootstrap}, wantEnabled: true},
+		{name: "CLI overrides lookup failure", cli: []string{FeatureTunnelBootstrap}, wantEnabled: true},
+		{name: "lookup failure defaults off"},
+		{name: "invalid record defaults off", record: `{"support_tunnel_bootstrap":100,"dv3_2":"invalid"}`},
+		{name: "old name does not opt in", record: `{}`, cli: []string{"support_regionalization"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			logger := zerolog.Nop()
-			resolver := &staticResolver{record: featuresRecord{}}
-			selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, tc.cli, false, time.Hour)
+			resolver := featureRecordResolver(func(context.Context) ([]byte, error) {
+				if tc.record == "" {
+					return nil, errors.New("no TXT record")
+				}
+				return []byte(tc.record), nil
+			})
+			selector, err := newFeatureSelector(t.Context(), testAccountTag, &logger, resolver, tc.cli, false, time.Hour)
 			require.NoError(t, err)
-			require.Equal(t, tc.wantEnabled, selector.Snapshot().SupportsTunnelBootstrap())
+			snapshot := selector.Snapshot()
+			require.Equal(t, tc.wantEnabled, snapshot.SupportsTunnelBootstrap())
+			if tc.wantEnabled {
+				require.Equal(t, []string{FeatureTunnelBootstrap}, snapshot.FeaturesList)
+			}
 		})
 	}
 }
+
+func TestTunnelBootstrapRolloutDoesNotRefresh(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		startup   string
+		refreshed string
+		want      bool
+	}{
+		{name: "stays off", startup: `{}`, refreshed: `{"support_tunnel_bootstrap":100,"dv3_2":100}`},
+		{name: "stays on", startup: `{"support_tunnel_bootstrap":100}`, refreshed: `{"support_tunnel_bootstrap":0,"dv3_2":100}`, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				logger := zerolog.Nop()
+				firstLookup := true
+				resolver := featureRecordResolver(func(context.Context) ([]byte, error) {
+					if firstLookup {
+						firstLookup = false
+						return []byte(tc.startup), nil
+					}
+					return []byte(tc.refreshed), nil
+				})
+				selector, err := newFeatureSelector(ctx, testAccountTag, &logger, resolver, nil, false, time.Minute)
+				require.NoError(t, err)
+				startup := selector.Snapshot()
+				require.Equal(t, tc.want, startup.SupportsTunnelBootstrap())
+				require.Equal(t, DatagramV2, startup.DatagramVersion)
+
+				synctest.Wait() // Let the refresh loop start its ticker.
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				snapshot := selector.Snapshot()
+				require.Equal(t, DatagramV3, snapshot.DatagramVersion, "the DNS refresh must take effect for dynamic features")
+				require.Equal(t, tc.want, snapshot.SupportsTunnelBootstrap())
+			})
+		})
+	}
+}
+
+type featureRecordResolver func(context.Context) ([]byte, error)
+
+func (f featureRecordResolver) lookupRecord(ctx context.Context) ([]byte, error) { return f(ctx) }
 
 func TestRefreshFeaturesRecord(t *testing.T) {
 	percentages := []uint32{0, 10, testAccountHash - 1, testAccountHash, testAccountHash + 1, 100, 101, 1000}
