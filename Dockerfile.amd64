@@ -20,7 +20,7 @@ COPY . .
 RUN GOOS=linux GOARCH=amd64 make cloudflared
 
 # use a distroless base image with glibc
-FROM gcr.io/distroless/base-debian13:nonroot-amd64@sha256:24469b7edd451f896176956da9142b77f2f037ea971d9fb0b46114e4e51a4c9f
+FROM gcr.io/distroless/base-debian13:nonroot-amd64@sha256:b3ad66008b92865440cee1e6b792346619808497651ae660567e41b99a59514e
 
 LABEL org.opencontainers.image.source="https://github.com/cloudflare/cloudflared"
 
