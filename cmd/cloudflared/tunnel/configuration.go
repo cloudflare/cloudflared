@@ -27,6 +27,7 @@ import (
 	"github.com/cloudflare/cloudflared/ingress"
 	"github.com/cloudflare/cloudflared/ingress/origins"
 	"github.com/cloudflare/cloudflared/orchestration"
+	"github.com/cloudflare/cloudflared/retry"
 	"github.com/cloudflare/cloudflared/supervisor"
 	"github.com/cloudflare/cloudflared/tlsconfig"
 	"github.com/cloudflare/cloudflared/tunnelrpc/pogs"
@@ -35,6 +36,10 @@ import (
 const (
 	secretValue       = "*****"
 	icmpFunnelTimeout = time.Second * 10
+
+	// maxBootstrapBackoffExponent caps the backoff delay.
+	maxBootstrapBackoffExponent = 5
+	maxBootstrapBackoffDelay    = retry.DefaultBaseTime << maxBootstrapBackoffExponent
 )
 
 var (
@@ -228,6 +233,9 @@ func prepareTunnelConfig(
 	}
 	originDialerService.AddReservedService(dnsService, []netip.AddrPort{origins.VirtualDNSServiceAddr})
 
+	// Note TUN-3758: we use Int because UInt is not supported with altsrc.
+	retries := uint(c.Int(flags.Retries)) // nolint: gosec
+	backoffRetries := min(retries, maxBootstrapBackoffExponent)
 	tunnelConfig := &supervisor.TunnelConfig{
 		ClientConfig:    clientConfig,
 		GracePeriod:     gracePeriod,
@@ -242,8 +250,9 @@ func prepareTunnelConfig(
 		Log:             log,
 		Observer:        observer,
 		ReportedVersion: info.Version(),
-		// Note TUN-3758 , we use Int because UInt is not supported with altsrc
-		Retries:                             uint(c.Int(flags.Retries)), // nolint: gosec
+
+		Retries:                             retries,
+		BootstrapBackoffRetries:             backoffRetries,
 		RunFromTerminal:                     isRunningFromTerminal(),
 		NamedTunnel:                         namedTunnel,
 		ProtocolSelector:                    protocolSelector,

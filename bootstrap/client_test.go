@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,10 +37,35 @@ func TestFetch(t *testing.T) {
 	token, err := connection.TunnelToken(creds).Encode()
 	require.NoError(t, err)
 	for _, tc := range []fetchTestCase{
-		{"success", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"ch.example","http2":"ch.example"},"regionalization":{"region_key":"ch","region_short_id":1}}`, http.StatusOK, ""},
-		{"QUIC only", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"ch.example"}}`, http.StatusOK, ""},
-		{"global", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"quic.cftunnel.com","http2":"h2.cftunnel.com"},"regionalization":null}`, http.StatusOK, ""},
-		{"decodes metadata without validating it", `{"account_tag":"other","tunnel_id":"` + uuid.NewString() + `"}`, http.StatusOK, ""},
+		{"success", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"ch.example","http2":"ch.example"},
+				"regionalization":{"region_key":"ch","region_short_id":1}
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"QUIC only", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"ch.example"}
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"global", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"quic.cftunnel.com","http2":"h2.cftunnel.com"},
+				"regionalization":null
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"decodes metadata without validating it", fmt.Sprintf(`
+			{
+				"account_tag":"other",
+				"tunnel_id": %q
+			}
+		`, uuid.New()), http.StatusOK, ""},
 		{"malformed", `{`, http.StatusOK, "decode bootstrap response: unexpected end of JSON input"},
 		{"too large", strings.Repeat("x", responseLimit+1), http.StatusOK, "/v1/bootstrap response exceeds size limit"},
 		{"unauthorized", "", http.StatusUnauthorized, "/v1/bootstrap returned HTTP 401"},
@@ -187,9 +213,19 @@ func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 			case 1:
 				return bootstrapTestResponse(http.StatusServiceUnavailable, ""), nil
 			case 2:
-				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`","sni":{"quic":"ch.example"}}`), nil
+				body := fmt.Sprintf(`{
+					"account_tag":"account",
+					"tunnel_id": %q,
+					"sni": {"quic":"ch.example"}
+				}`, creds.TunnelID)
+				return bootstrapTestResponse(http.StatusOK, body), nil
 			default:
-				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`","sni":{"quic":"ch.example","http2":"h2.ch.example"}}`), nil
+				body := fmt.Sprintf(`{
+					"account_tag":"account",
+					"tunnel_id": %q,
+					"sni": {"quic":"ch.example","http2":"h2.ch.example"}
+				}`, creds.TunnelID)
+				return bootstrapTestResponse(http.StatusOK, body), nil
 			}
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -203,6 +239,49 @@ func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 	for outcome, count := range before {
 		require.InDelta(t, count+1, attemptCount(t, operationMetadata, outcome), 0.01, outcome)
 	}
+}
+
+func TestFetchMetadataRecoversAfterProlongedFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		log := zerolog.Nop()
+		bootstrapClient := NewClient("", 5, &log)
+		creds := connection.Credentials{AccountTag: "account", TunnelID: uuid.New()}
+		const outage = 30 * time.Minute
+		// With full jitter, individual delays can be near-zero, so the realistic
+		// worst case is about one retry per second across the outage, plus the
+		// initial attempt.
+		const maxAttempts = int(outage/time.Second) + 1
+		start := time.Now()
+		var lastAttempt time.Time
+		attempts := 0
+		bootstrapClient.httpClient.Transport = bootstrapRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			defer func() { require.NoError(t, req.Body.Close()) }()
+			now := time.Now()
+			if attempts > 0 {
+				require.LessOrEqual(t, now.Sub(lastAttempt), 32*time.Second,
+					"bootstrap client should respect the configured backoff ceiling")
+			}
+			lastAttempt = now
+			attempts++
+			require.LessOrEqual(t, attempts, maxAttempts,
+				"bootstrap client should back off instead of repeatedly calling the endpoint")
+
+			// Simulate the endpoint recovering after the outage.
+			if now.Sub(start) < outage {
+				return bootstrapTestResponse(http.StatusServiceUnavailable, ""), nil
+			}
+			body := fmt.Sprintf(`{
+				"account_tag":"account", "tunnel_id":%q, "sni":{"quic":"ch.example"}
+			}`, creds.TunnelID)
+			return bootstrapTestResponse(http.StatusOK, body), nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), outage+time.Minute)
+		defer cancel()
+		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{}, connection.QUIC)
+		require.NoError(t, err)
+		require.Equal(t, "ch.example", result.SNI["quic"])
+	})
 }
 
 func TestFetchMetadataRecordsCanceledAttempt(t *testing.T) {
