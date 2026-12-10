@@ -233,10 +233,10 @@ type TunnelProperties struct {
 
 ### Tunnel bootstrap
 
-- When `support_tunnel_bootstrap` is enabled, named tunnels wait for valid QUIC
-  and HTTP/2 SNIs from the Tunnel Bootstrap Worker (`POST /v1/bootstrap`) before
-  the first edge connection. The Worker is authoritative: requests retry until
-  validation succeeds or shutdown cancels the fetch. Quick Tunnels skip bootstrap.
+- When `support_tunnel_bootstrap` is enabled, named and Quick Tunnels wait for
+  valid QUIC and HTTP/2 SNIs from the Tunnel Bootstrap Worker (`POST /v1/bootstrap`)
+  before the first edge connection. The Worker is authoritative: requests retry
+  until validation succeeds or shutdown cancels the fetch.
 - Ordinary reconnects reuse the bootstrapped SNIs. An account region change
   drains the connection group before refreshing only the QUIC SNI; the HTTP/2
   SNI is kept until the full region-change refresh is implemented (TUN-11529).

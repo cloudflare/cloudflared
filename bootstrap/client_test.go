@@ -40,9 +40,9 @@ func TestFetch(t *testing.T) {
 		{"QUIC only", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"ch.example"}}`, http.StatusOK, ""},
 		{"global", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"quic.cftunnel.com","http2":"h2.cftunnel.com"},"regionalization":null}`, http.StatusOK, ""},
 		{"decodes metadata without validating it", `{"account_tag":"other","tunnel_id":"` + uuid.NewString() + `"}`, http.StatusOK, ""},
-		{"malformed", `{`, http.StatusOK, "decode bootstrap: unexpected end of JSON input"},
-		{"too large", strings.Repeat("x", responseLimit+1), http.StatusOK, "bootstrap response exceeds size limit"},
-		{"unauthorized", "", http.StatusUnauthorized, "bootstrap returned HTTP 401"},
+		{"malformed", `{`, http.StatusOK, "decode bootstrap response: unexpected end of JSON input"},
+		{"too large", strings.Repeat("x", responseLimit+1), http.StatusOK, "/v1/bootstrap response exceeds size limit"},
+		{"unauthorized", "", http.StatusUnauthorized, "/v1/bootstrap returned HTTP 401"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,9 +173,9 @@ func TestFetchUsesDeploymentFromCredentialEndpoint(t *testing.T) {
 func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 	// This test measures deltas on process-wide counters.
 	before := map[string]float64{
-		outcomeHTTP5xx:         attemptCount(t, outcomeHTTP5xx),
-		outcomeValidationError: attemptCount(t, outcomeValidationError),
-		outcomeSuccess:         attemptCount(t, outcomeSuccess),
+		outcomeHTTP5xx:         attemptCount(t, operationMetadata, outcomeHTTP5xx),
+		outcomeValidationError: attemptCount(t, operationMetadata, outcomeValidationError),
+		outcomeSuccess:         attemptCount(t, operationMetadata, outcomeSuccess),
 	}
 	synctest.Test(t, func(t *testing.T) {
 		bootstrapClient := newTestClient()
@@ -201,13 +201,13 @@ func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 		require.Equal(t, "h2.ch.example", result.SNI["http2"])
 	})
 	for outcome, count := range before {
-		require.InDelta(t, count+1, attemptCount(t, outcome), 0, outcome)
+		require.InDelta(t, count+1, attemptCount(t, operationMetadata, outcome), 0.01, outcome)
 	}
 }
 
 func TestFetchMetadataRecordsCanceledAttempt(t *testing.T) {
 	// This test measures deltas on process-wide counters.
-	before := attemptCount(t, outcomeCanceled)
+	before := attemptCount(t, operationMetadata, outcomeCanceled)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c := newTestClient()
@@ -219,7 +219,7 @@ func TestFetchMetadataRecordsCanceledAttempt(t *testing.T) {
 
 	_, err := c.FetchMetadata(ctx, connection.Credentials{}, &client.Config{})
 	require.ErrorIs(t, err, context.Canceled)
-	require.InDelta(t, before+1, attemptCount(t, outcomeCanceled), 0)
+	require.InDelta(t, before+1, attemptCount(t, operationMetadata, outcomeCanceled), 0.01)
 }
 
 func TestFetchMetadataCancellationInterruptsBackoff(t *testing.T) {

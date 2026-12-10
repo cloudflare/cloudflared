@@ -658,6 +658,7 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
 	flags = append(flags, proxydns.ConfigureProxyDNSFlags(shouldHide)...) // removed feature, only kept to not break any script that might be setting these flags
 	flags = append(flags, []cli.Flag{
 		credentialsFileFlag,
+		featuresFlag,
 		altsrc.NewBoolFlag(&cli.BoolFlag{
 			Name:   cfdflags.IsAutoUpdated,
 			Usage:  "Signal the new process that Cloudflare Tunnel connector has been autoupdated",

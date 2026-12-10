@@ -66,6 +66,7 @@ type TunnelConfig struct {
 	NamedTunnel         *connection.TunnelProperties
 	ProtocolSelector    connection.ProtocolSelector
 	EdgeTLSConfigs      map[connection.Protocol]*tls.Config
+	EdgeCAOverride      bool // Use only the roots explicitly supplied via --cacert.
 	ICMPRouterServer    ingress.ICMPRouterServer
 	OriginDNSService    *origins.DNSResolverService
 	OriginDialerService *ingress.OriginDialerService
