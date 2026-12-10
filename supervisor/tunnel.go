@@ -58,6 +58,9 @@ type TunnelConfig struct {
 	MaxEdgeAddrRetries uint8
 	RunFromTerminal    bool
 
+	// BootstrapBackoffRetries caps delay growth without limiting the number of bootstrap attempts.
+	BootstrapBackoffRetries uint
+
 	NeedPQ bool
 
 	// NoPrechecks disables connectivity pre-checks at startup.

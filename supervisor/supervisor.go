@@ -115,7 +115,7 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 	if config.NamedTunnel != nil {
 		credentialEndpoint = config.NamedTunnel.Credentials.Endpoint
 	}
-	bootstrapClient := bootstrap.NewClient(credentialEndpoint, config.Retries, log.Logger())
+	bootstrapClient := bootstrap.NewClient(credentialEndpoint, config.BootstrapBackoffRetries, log.Logger())
 
 	return &Supervisor{
 		config:                  config,
