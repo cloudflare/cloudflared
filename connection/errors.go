@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -57,6 +58,17 @@ func (e ServerRegisterTunnelError) Unwrap() error {
 func serverRegistrationErrorFromRPC(err error) ServerRegisterTunnelError {
 	if err.Error() == RateLimitExceededRegistrationCode {
 		return ServerRegisterTunnelError{Cause: ErrRateLimitExceeded, Permanent: true}
+	}
+	// A deadline exceeded at this point is the registration client hitting
+	// its own request timeout, not an answer from the edge: the edge never
+	// decided anything about this tunnel, so the failure is transient and
+	// worth another attempt, as it already is once a connection has
+	// registered.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ServerRegisterTunnelError{
+			Cause:     err,
+			Permanent: false,
+		}
 	}
 	if retryable, ok := err.(*tunnelpogs.RetryableError); ok {
 		return ServerRegisterTunnelError{
