@@ -20,6 +20,12 @@ type Regions struct {
 
 // ResolveEdge resolves the Cloudflare edge, returning all regions discovered.
 func ResolveEdge(log *zerolog.Logger, region string, overrideIPVersion ConfigIPVersion) (*Regions, error) {
+	// Through an HTTP proxy there is no direct DNS (SRV lookups would fail), so use the well-known
+	// edge hostnames and let the proxy resolve them.
+	if hosts := proxiedEdgeHosts(region); proxyConfigured(hosts[0]) {
+		return StaticEdge(hosts, log)
+	}
+
 	edgeAddrs, err := EdgeDiscovery(log, RegionalServiceName(region))
 	if err != nil {
 		return nil, err
@@ -31,6 +37,24 @@ func ResolveEdge(log *zerolog.Logger, region string, overrideIPVersion ConfigIPV
 		region1: NewRegion(edgeAddrs[0], overrideIPVersion),
 		region2: NewRegion(edgeAddrs[1], overrideIPVersion),
 	}, nil
+}
+
+// proxiedEdgeHosts returns the well-known edge hostnames used when an HTTP proxy resolves the edge.
+func proxiedEdgeHosts(region string) []string {
+	prefix := ""
+	if region != "" {
+		prefix = region + "-"
+	}
+	return []string{
+		fmt.Sprintf("%sregion1.v2.argotunnel.com:%d", prefix, proxiedEdgePort),
+		fmt.Sprintf("%sregion2.v2.argotunnel.com:%d", prefix, proxiedEdgePort),
+	}
+}
+
+// EdgeViaHTTPProxy reports whether connections to the Cloudflare edge of the given region would go
+// through an HTTP proxy according to HTTPS_PROXY / NO_PROXY.
+func EdgeViaHTTPProxy(region string) bool {
+	return proxyConfigured(proxiedEdgeHosts(region)[0])
 }
 
 // StaticEdge creates a list of edge addresses from the list of hostnames.
