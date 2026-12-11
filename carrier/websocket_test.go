@@ -5,13 +5,18 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	homedir "github.com/mitchellh/go-homedir"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +24,7 @@ import (
 
 	"github.com/cloudflare/cloudflared/hello"
 	"github.com/cloudflare/cloudflared/tlsconfig"
+	"github.com/cloudflare/cloudflared/token"
 	cfwebsocket "github.com/cloudflare/cloudflared/websocket"
 )
 
@@ -122,4 +128,60 @@ func TestWebsocketWrapper(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
 	require.Equal(t, "bc", string(buf[:n]))
+}
+
+func TestCreateAccessWebSocketStreamPreservesTLSAndHost(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	homedir.Reset()
+	t.Cleanup(homedir.Reset)
+
+	appInfo := &token.AppInfo{
+		AppAUD:      "test-aud",
+		AppHostname: "custom.example.com",
+	}
+	tokenPath, err := token.GenerateAppTokenFilePathFromURL(appInfo.AppHostname, appInfo.AppAUD, "token")
+	require.NoError(t, err)
+
+	payloadBytes, err := json.Marshal(map[string]any{
+		"aud": []string{appInfo.AppAUD},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	require.NoError(t, err)
+	fakeJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." +
+		base64.RawURLEncoding.EncodeToString(payloadBytes) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte("signature"))
+	require.NoError(t, os.WriteFile(tokenPath, []byte(fakeJWT), 0600))
+
+	var receivedHost string
+	var receivedToken string
+	upgrader := gws.Upgrader{}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHost = r.Host
+		receivedToken = r.Header.Get(CFAccessTokenHeader)
+		conn, upgradeErr := upgrader.Upgrade(w, r, nil)
+		if upgradeErr != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer ts.Close()
+
+	certPool := x509.NewCertPool()
+	certPool.AddCert(ts.Certificate())
+	log := zerolog.Nop()
+
+	options := &StartOptions{
+		AppInfo:         appInfo,
+		OriginURL:       ts.URL,
+		Host:            "custom.example.com",
+		TLSClientConfig: &tls.Config{RootCAs: certPool, MinVersion: tls.VersionTLS12},
+	}
+
+	conn, resp, err := createAccessWebSocketStream(options, &log)
+	defer closeRespBody(resp)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	assert.Equal(t, "custom.example.com", receivedHost)
+	assert.Equal(t, fakeJWT, receivedToken)
 }
