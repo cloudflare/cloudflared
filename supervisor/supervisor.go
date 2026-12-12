@@ -64,6 +64,9 @@ var errEarlyShutdown = errors.New("shutdown started")
 type tunnelError struct {
 	index int
 	err   error
+	// served reports whether the connection registered and stayed up for at
+	// least tunnelRetryDuration before it ended.
+	served bool
 }
 
 // NewSupervisor creates a supervisor for the configured tunnel and edge addresses.
@@ -376,6 +379,15 @@ func (s *Supervisor) runConnections(ctx context.Context, connectedSignal *signal
 			if !action.isRetryable(ctx, s.tunnelsProtocolFallback[tunnelError.index]) {
 				continue
 			}
+			if tunnelError.served {
+				// The edge keeps routing requests to this connection until it registers
+				// again, so reconnect a connection that was serving right away. Serve has
+				// already waited its per-connection backoff, and a reconnect that fails
+				// before registering goes through the shared backoff below.
+				go s.startTunnel(ctx, tunnelError.index, s.newConnectedTunnelSignal(tunnelError.index))
+				tunnelsActive++
+				continue
+			}
 			tunnelsWaiting = append(tunnelsWaiting, tunnelError.index)
 			s.waitForNextTunnel(tunnelError.index)
 
@@ -468,17 +480,23 @@ func (s *Supervisor) startFirstTunnel(
 	connectedSignal *signal.Signal,
 ) {
 	var err error
+	var started time.Time
 	const firstConnIndex = 0
 	isStaticEdge := len(s.config.EdgeAddrs) > 0
 	defer func() {
-		s.tunnelErrors <- tunnelError{index: firstConnIndex, err: err}
+		s.tunnelErrors <- tunnelError{index: firstConnIndex, err: err, served: served(connectedSignal, started)}
 	}()
+
+	// Read the fallback before the first connection can register: initialize
+	// adds the other connections' entries to the map once it has.
+	protocolFallback := s.tunnelsProtocolFallback[firstConnIndex]
 
 	// If the first tunnel disconnects, keep restarting it.
 	for {
-		err = s.edgeTunnelServer.Serve(ctx, firstConnIndex, s.tunnelsProtocolFallback[firstConnIndex], connectedSignal)
+		started = time.Now()
+		err = s.edgeTunnelServer.Serve(ctx, firstConnIndex, protocolFallback, connectedSignal)
 		action := classifyTunnelServeError(err)
-		if !action.isRetryable(ctx, s.tunnelsProtocolFallback[firstConnIndex]) || !action.isStartupRetryable(err, isStaticEdge) {
+		if !action.isRetryable(ctx, protocolFallback) || !action.isStartupRetryable(err, isStaticEdge) {
 			return
 		}
 	}
@@ -491,9 +509,22 @@ func (s *Supervisor) startTunnel(
 	index int,
 	connectedSignal *signal.Signal,
 ) {
+	started := time.Now()
 	// nolint: gosec
 	err := s.edgeTunnelServer.Serve(ctx, uint8(index), s.tunnelsProtocolFallback[index], connectedSignal)
-	s.tunnelErrors <- tunnelError{index: index, err: err}
+	s.tunnelErrors <- tunnelError{index: index, err: err, served: served(connectedSignal, started)}
+}
+
+// served reports whether a connection started at started registered and lasted
+// at least tunnelRetryDuration. This limits immediate reconnects of a connection
+// to one per tunnelRetryDuration, as with region changes.
+func served(connectedSignal *signal.Signal, started time.Time) bool {
+	select {
+	case <-connectedSignal.Wait():
+		return time.Since(started) >= tunnelRetryDuration
+	default:
+		return false
+	}
 }
 
 func (s *Supervisor) newConnectedTunnelSignal(index int) *signal.Signal {
