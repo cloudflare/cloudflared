@@ -58,6 +58,9 @@ type TunnelConfig struct {
 	MaxEdgeAddrRetries uint8
 	RunFromTerminal    bool
 
+	// BootstrapBackoffRetries caps delay growth without limiting the number of bootstrap attempts.
+	BootstrapBackoffRetries uint
+
 	NeedPQ bool
 
 	// NoPrechecks disables connectivity pre-checks at startup.
@@ -66,6 +69,7 @@ type TunnelConfig struct {
 	NamedTunnel         *connection.TunnelProperties
 	ProtocolSelector    connection.ProtocolSelector
 	EdgeTLSConfigs      map[connection.Protocol]*tls.Config
+	EdgeCAOverride      bool // Use only the roots explicitly supplied via --cacert.
 	ICMPRouterServer    ingress.ICMPRouterServer
 	OriginDNSService    *origins.DNSResolverService
 	OriginDialerService *ingress.OriginDialerService
@@ -664,7 +668,7 @@ func (e *EdgeTunnelServer) serveQUIC(
 
 	// Serve the TunnelConnection
 	err = tunnelConn.Serve(ctx)
-	if connOptions.FeatureSnapshot.SupportsRegionalization() {
+	if connOptions.FeatureSnapshot.SupportsTunnelBootstrap() {
 		err = mapQUICCloseError(err)
 	}
 	return err, false

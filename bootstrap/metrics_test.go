@@ -83,14 +83,14 @@ func TestRecordAttemptWrappedAndUnclassifiedErrors(t *testing.T) {
 
 func requireAttemptIncrement(t *testing.T, ctx context.Context, err error, outcome string) {
 	t.Helper()
-	before := attemptCount(t, outcome)
-	recordAttempt(ctx, err)
-	require.InDelta(t, before+1, attemptCount(t, outcome), 0)
+	before := attemptCount(t, operationMetadata, outcome)
+	recordAttempt(ctx, operationMetadata, err)
+	require.InDelta(t, before+1, attemptCount(t, operationMetadata, outcome), 0.01)
 }
 
-func attemptCount(t *testing.T, outcome string) float64 {
+func attemptCount(t *testing.T, operation bootstrapOperation, outcome string) float64 {
 	t.Helper()
 	var metric dto.Metric
-	require.NoError(t, attempts.WithLabelValues(outcome).Write(&metric))
+	require.NoError(t, attempts.WithLabelValues(string(operation), outcome).Write(&metric))
 	return metric.GetCounter().GetValue()
 }

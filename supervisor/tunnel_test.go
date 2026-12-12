@@ -114,9 +114,9 @@ func TestServeQUICRegionChange(t *testing.T) {
 		features    []string
 		wantRestart bool
 	}{
-		{"opted in", connection.RegionChangeQUICCode, []string{features.FeatureRegionalization}, true},
+		{"opted in", connection.RegionChangeQUICCode, []string{features.FeatureTunnelBootstrap}, true},
 		{"disabled by default", connection.RegionChangeQUICCode, nil, false},
-		{"unrelated close", connection.RegionChangeQUICCode + 1, []string{features.FeatureRegionalization}, false},
+		{"unrelated close", connection.RegionChangeQUICCode + 1, []string{features.FeatureTunnelBootstrap}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -1,60 +1,25 @@
-// Package bootstrap retrieves the metadata needed to connect a tunnel to the edge.
+// Package bootstrap retrieves tunnel metadata and edge trust bundles.
 package bootstrap
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
-	"github.com/cloudflare/cloudflared/client"
-	"github.com/cloudflare/cloudflared/connection"
 	"github.com/cloudflare/cloudflared/credentials"
 	"github.com/cloudflare/cloudflared/retry"
 )
 
 const (
-	globalBaseURL       = "https://api.cftunnel.com"
-	fedBaseURL          = "https://api.fed.cftunnel.com"
-	bootstrapPath       = "v1/tunnel/bootstrap"
-	bootstrapClientType = "cloudflared"
-	responseLimit       = 64 * 1024
+	globalBaseURL = "https://api.cftunnel.com"
+	fedBaseURL    = "https://api.fed.cftunnel.com"
+	responseLimit = 64 * 1024
 )
 
-type bootstrapRequest struct {
-	Client bootstrapClient `json:"client"`
-}
-
-type bootstrapClient struct {
-	Type        string `json:"type"`
-	Version     string `json:"version"`
-	OSArch      string `json:"os_arch"`
-	ConnectorID string `json:"connector_id"`
-}
-
-// Regionalization contains the assigned region for a regionalized tunnel.
-type Regionalization *struct {
-	RegionKey     string `json:"region_key"`
-	RegionShortID uint32 `json:"region_short_id"`
-}
-
-// Response contains the tunnel identity and current edge connection settings.
-type Response struct {
-	AccountTag      string            `json:"account_tag"`
-	TunnelID        uuid.UUID         `json:"tunnel_id"`
-	SNI             map[string]string `json:"sni"`
-	Regionalization Regionalization   `json:"regionalization"`
-}
-
-// Client fetches bootstrap metadata from the Tunnel Bootstrap Worker.
+// Client fetches tunnel metadata and root CA bundles from the Tunnel Bootstrap Worker.
 type Client struct {
 	baseURL           string
 	httpClient        *http.Client
@@ -74,6 +39,7 @@ func NewClient(endpoint string, maxBackoffRetries uint, log *zerolog.Logger) *Cl
 	return newClient(baseURL, maxBackoffRetries, log)
 }
 
+// newClient creates a client with a specific base URL.
 func newClient(baseURL string, maxBackoffRetries uint, log *zerolog.Logger) *Client {
 	return &Client{
 		baseURL: baseURL,
@@ -86,90 +52,46 @@ func newClient(baseURL string, maxBackoffRetries uint, log *zerolog.Logger) *Cli
 	}
 }
 
-// FetchMetadata fetches usable QUIC bootstrap metadata, retrying until
-// validation succeeds or the context is canceled.
-func (c *Client) FetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config) (*Response, error) {
+// retryWithBackoff records each attempt and retries with capped exponential
+// backoff until the operation succeeds or the context ends.
+func (c *Client) retryWithBackoff(ctx context.Context, operation bootstrapOperation, invoke func(context.Context) error) error {
 	backoff := retry.NewBackoff(c.maxBackoffRetries, retry.DefaultBaseTime, true)
 	for ctx.Err() == nil {
-		result, err := c.fetchMetadata(ctx, creds, config)
-		if err == nil {
-			err = result.Validate(creds)
-		}
-		recordAttempt(ctx, err)
+		err := invoke(ctx)
+		recordAttempt(ctx, operation, err)
+		// The context may have ended during the attempt, even if it succeeded.
 		if ctx.Err() != nil {
 			break
 		}
 		if err == nil {
-			return result, nil
+			return nil
 		}
-		c.log.Warn().Err(err).Msg("unable to refresh bootstrap after account region change")
+		c.log.Warn().Err(err).Msg("Bootstrap request failed; retrying")
 		if !backoff.Backoff(ctx) {
 			break
 		}
 	}
-	return nil, ctx.Err()
+	// With unlimited retries, only the context can stop backoff.
+	return ctx.Err()
 }
 
-// fetchMetadata fetches and decodes bootstrap metadata using the tunnel credentials.
-func (c *Client) fetchMetadata(ctx context.Context, creds connection.Credentials, config *client.Config) (*Response, error) {
-	token, err := connection.TunnelToken(creds).Encode()
-	if err != nil {
-		return nil, bootstrapErrorf(outcomeTokenEncodeError, "encode bootstrap tunnel token: %w", err)
-	}
-	body, err := json.Marshal(bootstrapRequest{
-		Client: bootstrapClient{
-			Type:        bootstrapClientType,
-			Version:     config.Version,
-			OSArch:      config.Arch,
-			ConnectorID: config.ConnectorID.String(),
-		},
-	})
-	if err != nil {
-		return nil, bootstrapErrorf(outcomeRequestSetupError, "encode bootstrap request: %w", err)
-	}
-	requestURL, err := url.JoinPath(c.baseURL, bootstrapPath)
-	if err != nil {
-		return nil, bootstrapErrorf(outcomeRequestSetupError, "join bootstrap URL: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, bootstrapErrorf(outcomeRequestSetupError, "create bootstrap request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", fmt.Sprintf("cloudflared/%s", config.Version))
-	req.Header.Set("Authorization", "Bearer "+token)
+// fetchResponse sends req and reads a size-limited HTTP 200 response body.
+func (c *Client) fetchResponse(req *http.Request) ([]byte, error) {
+	path := req.URL.Path
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, bootstrapErrorf(outcomeTransportError, "fetch bootstrap: %w", err)
+		return nil, bootstrapErrorf(outcomeTransportError, "fetch %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, bootstrapErrorf(httpOutcome(resp.StatusCode), "bootstrap returned HTTP %d", resp.StatusCode)
+		return nil, bootstrapErrorf(httpOutcome(resp.StatusCode), "%s returned HTTP %d", path, resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	if err != nil {
-		return nil, bootstrapErrorf(outcomeTransportError, "read bootstrap: %w", err)
+		return nil, bootstrapErrorf(outcomeTransportError, "read %s: %w", path, err)
 	}
 	if len(data) > responseLimit {
-		return nil, &attemptError{outcome: outcomeInvalidResponse, err: errors.New("bootstrap response exceeds size limit")}
+		return nil, bootstrapErrorf(outcomeInvalidResponse, "%s response exceeds size limit", path)
 	}
-	var result Response
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, bootstrapErrorf(outcomeInvalidResponse, "decode bootstrap: %w", err)
-	}
-	return &result, nil
-}
-
-// Validate checks that the response is usable for reconnecting the given tunnel over QUIC.
-func (r *Response) Validate(creds connection.Credentials) error {
-	if r == nil {
-		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap response is missing")}
-	}
-	if r.AccountTag != creds.AccountTag || r.TunnelID != creds.TunnelID {
-		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap identity does not match tunnel")}
-	}
-	if r.SNI[connection.QUIC.String()] == "" {
-		return &attemptError{outcome: outcomeValidationError, err: errors.New("bootstrap response is missing QUIC SNI")}
-	}
-	return nil
+	return data, nil
 }

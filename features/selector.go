@@ -23,8 +23,9 @@ const (
 // If the TXT record is missing a key, the field will unmarshal to the default Go value
 
 type featuresRecord struct {
-	DatagramV3Percentage uint32 `json:"dv3_2"`
-	SkipPrechecks        bool   `json:"skip_prechecks"`
+	DatagramV3Percentage      uint32 `json:"dv3_2"`
+	SkipPrechecks             bool   `json:"skip_prechecks"`
+	TunnelBootstrapPercentage uint32 `json:"support_tunnel_bootstrap"`
 
 	// DatagramV3Percentage int32 `json:"dv3"` // Removed in TUN-9291
 	// DatagramV3Percentage uint32 `json:"dv3_1"` // Removed in TUN-9883
@@ -47,6 +48,9 @@ type featureSelector struct {
 
 	staticFeatures staticFeatures
 	cliFeatures    []string
+
+	// Bootstrap is decided before the first edge connection. Rollout changes take effect on restart.
+	tunnelBootstrap bool
 
 	// lock protects concurrent access to dynamic features
 	lock           sync.RWMutex
@@ -76,6 +80,9 @@ func newFeatureSelector(ctx context.Context, accountTag string, logger *zerolog.
 	if err := selector.refresh(ctx); err != nil {
 		logger.Err(err).Msg("Failed to fetch features, default to disable")
 	}
+	selector.tunnelBootstrap = selector.shouldEnableTunnelBootstrap(
+		selector.remoteFeatures.TunnelBootstrapPercentage,
+	)
 
 	// Spin off reloading routine
 	go selector.refreshLoop(ctx, refreshFreq)
@@ -123,6 +130,10 @@ func (fs *featureSelector) datagramVersion() DatagramVersion {
 	return DatagramV2
 }
 
+func (fs *featureSelector) shouldEnableTunnelBootstrap(percentage uint32) bool {
+	return slices.Contains(fs.cliFeatures, FeatureTunnelBootstrap) || fs.accountEnabled(percentage)
+}
+
 // prechecksSkip returns whether prechecks are enabled via DNS flag.
 // Defaults to false if not set in the DNS TXT record.
 func (fs *featureSelector) prechecksSkip() bool {
@@ -130,11 +141,13 @@ func (fs *featureSelector) prechecksSkip() bool {
 }
 
 // clientFeatures will return the list of currently available features that cloudflared should provide to the edge.
-// Features added unconditionally here are advertised by default; opt-in features come from fs.cliFeatures.
 func (fs *featureSelector) clientFeatures() []string {
 	var features []string
 	if fs.datagramVersion() == DatagramV3 {
 		features = append(features, FeatureDatagramV3_2)
+	}
+	if fs.tunnelBootstrap {
+		features = append(features, FeatureTunnelBootstrap)
 	}
 	// Evaluate any user provided features to construct the list of features
 	return dedupAndRemoveFeatures(slices.Concat(features, fs.cliFeatures))

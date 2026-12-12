@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,13 +37,38 @@ func TestFetch(t *testing.T) {
 	token, err := connection.TunnelToken(creds).Encode()
 	require.NoError(t, err)
 	for _, tc := range []fetchTestCase{
-		{"success", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"ch.example","http2":"ch.example"},"regionalization":{"region_key":"ch","region_short_id":1}}`, http.StatusOK, ""},
-		{"QUIC only", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"ch.example"}}`, http.StatusOK, ""},
-		{"global", `{"account_tag":"account","tunnel_id":"` + creds.TunnelID.String() + `","sni":{"quic":"quic.cftunnel.com","http2":"h2.cftunnel.com"},"regionalization":null}`, http.StatusOK, ""},
-		{"decodes metadata without validating it", `{"account_tag":"other","tunnel_id":"` + uuid.NewString() + `"}`, http.StatusOK, ""},
-		{"malformed", `{`, http.StatusOK, "decode bootstrap: unexpected end of JSON input"},
-		{"too large", strings.Repeat("x", responseLimit+1), http.StatusOK, "bootstrap response exceeds size limit"},
-		{"unauthorized", "", http.StatusUnauthorized, "bootstrap returned HTTP 401"},
+		{"success", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"ch.example","http2":"ch.example"},
+				"regionalization":{"region_key":"ch","region_short_id":1}
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"QUIC only", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"ch.example"}
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"global", fmt.Sprintf(`
+			{
+				"account_tag":"account",
+				"tunnel_id": %q,
+				"sni":{"quic":"quic.cftunnel.com","http2":"h2.cftunnel.com"},
+				"regionalization":null
+			}
+		`, creds.TunnelID), http.StatusOK, ""},
+		{"decodes metadata without validating it", fmt.Sprintf(`
+			{
+				"account_tag":"other",
+				"tunnel_id": %q
+			}
+		`, uuid.New()), http.StatusOK, ""},
+		{"malformed", `{`, http.StatusOK, "decode bootstrap response: unexpected end of JSON input"},
+		{"too large", strings.Repeat("x", responseLimit+1), http.StatusOK, "/v1/bootstrap response exceeds size limit"},
+		{"unauthorized", "", http.StatusUnauthorized, "/v1/bootstrap returned HTTP 401"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,7 +83,7 @@ func fetchTestBody(t *testing.T, config *client.Config, creds connection.Credent
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/v1/tunnel/bootstrap", r.URL.Path)
+		assert.Equal(t, "/v1/bootstrap", r.URL.Path)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		assert.Equal(t, userAgent, r.Header.Get("User-Agent"))
 		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
@@ -152,9 +178,9 @@ func TestFetchUsesDeploymentFromCredentialEndpoint(t *testing.T) {
 		endpoint string
 		wantURL  string
 	}{
-		{"default", "", "https://api.cftunnel.com/v1/tunnel/bootstrap"},
-		{"fed", credentials.FedEndpoint, "https://api.fed.cftunnel.com/v1/tunnel/bootstrap"},
-		{"other endpoint", "custom", "https://api.cftunnel.com/v1/tunnel/bootstrap"},
+		{"default", "", "https://api.cftunnel.com/v1/bootstrap"},
+		{"fed", credentials.FedEndpoint, "https://api.fed.cftunnel.com/v1/bootstrap"},
+		{"other endpoint", "custom", "https://api.cftunnel.com/v1/bootstrap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,9 +199,9 @@ func TestFetchUsesDeploymentFromCredentialEndpoint(t *testing.T) {
 func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 	// This test measures deltas on process-wide counters.
 	before := map[string]float64{
-		outcomeHTTP5xx:         attemptCount(t, outcomeHTTP5xx),
-		outcomeValidationError: attemptCount(t, outcomeValidationError),
-		outcomeSuccess:         attemptCount(t, outcomeSuccess),
+		outcomeHTTP5xx:         attemptCount(t, operationMetadata, outcomeHTTP5xx),
+		outcomeValidationError: attemptCount(t, operationMetadata, outcomeValidationError),
+		outcomeSuccess:         attemptCount(t, operationMetadata, outcomeSuccess),
 	}
 	synctest.Test(t, func(t *testing.T) {
 		bootstrapClient := newTestClient()
@@ -187,26 +213,80 @@ func TestFetchMetadataWaitsForValidMetadata(t *testing.T) {
 			case 1:
 				return bootstrapTestResponse(http.StatusServiceUnavailable, ""), nil
 			case 2:
-				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`"}`), nil
+				body := fmt.Sprintf(`{
+					"account_tag":"account",
+					"tunnel_id": %q,
+					"sni": {"quic":"ch.example"}
+				}`, creds.TunnelID)
+				return bootstrapTestResponse(http.StatusOK, body), nil
 			default:
-				return bootstrapTestResponse(http.StatusOK, `{"account_tag":"account","tunnel_id":"`+creds.TunnelID.String()+`","sni":{"quic":"ch.example"}}`), nil
+				body := fmt.Sprintf(`{
+					"account_tag":"account",
+					"tunnel_id": %q,
+					"sni": {"quic":"ch.example","http2":"h2.ch.example"}
+				}`, creds.TunnelID)
+				return bootstrapTestResponse(http.StatusOK, body), nil
 			}
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{})
+		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{}, connection.QUIC, connection.HTTP2)
 		require.NoError(t, err)
 		require.Equal(t, 3, attempts, "the backoff cap must not limit the number of attempts")
 		require.Equal(t, "ch.example", result.SNI["quic"])
+		require.Equal(t, "h2.ch.example", result.SNI["http2"])
 	})
 	for outcome, count := range before {
-		require.InDelta(t, count+1, attemptCount(t, outcome), 0, outcome)
+		require.InDelta(t, count+1, attemptCount(t, operationMetadata, outcome), 0.01, outcome)
 	}
+}
+
+func TestFetchMetadataRecoversAfterProlongedFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		log := zerolog.Nop()
+		bootstrapClient := NewClient("", 5, &log)
+		creds := connection.Credentials{AccountTag: "account", TunnelID: uuid.New()}
+		const outage = 30 * time.Minute
+		// With full jitter, individual delays can be near-zero, so the realistic
+		// worst case is about one retry per second across the outage, plus the
+		// initial attempt.
+		const maxAttempts = int(outage/time.Second) + 1
+		start := time.Now()
+		var lastAttempt time.Time
+		attempts := 0
+		bootstrapClient.httpClient.Transport = bootstrapRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			defer func() { require.NoError(t, req.Body.Close()) }()
+			now := time.Now()
+			if attempts > 0 {
+				require.LessOrEqual(t, now.Sub(lastAttempt), 32*time.Second,
+					"bootstrap client should respect the configured backoff ceiling")
+			}
+			lastAttempt = now
+			attempts++
+			require.LessOrEqual(t, attempts, maxAttempts,
+				"bootstrap client should back off instead of repeatedly calling the endpoint")
+
+			// Simulate the endpoint recovering after the outage.
+			if now.Sub(start) < outage {
+				return bootstrapTestResponse(http.StatusServiceUnavailable, ""), nil
+			}
+			body := fmt.Sprintf(`{
+				"account_tag":"account", "tunnel_id":%q, "sni":{"quic":"ch.example"}
+			}`, creds.TunnelID)
+			return bootstrapTestResponse(http.StatusOK, body), nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), outage+time.Minute)
+		defer cancel()
+		result, err := bootstrapClient.FetchMetadata(ctx, creds, &client.Config{}, connection.QUIC)
+		require.NoError(t, err)
+		require.Equal(t, "ch.example", result.SNI["quic"])
+	})
 }
 
 func TestFetchMetadataRecordsCanceledAttempt(t *testing.T) {
 	// This test measures deltas on process-wide counters.
-	before := attemptCount(t, outcomeCanceled)
+	before := attemptCount(t, operationMetadata, outcomeCanceled)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c := newTestClient()
@@ -218,7 +298,7 @@ func TestFetchMetadataRecordsCanceledAttempt(t *testing.T) {
 
 	_, err := c.FetchMetadata(ctx, connection.Credentials{}, &client.Config{})
 	require.ErrorIs(t, err, context.Canceled)
-	require.InDelta(t, before+1, attemptCount(t, outcomeCanceled), 0)
+	require.InDelta(t, before+1, attemptCount(t, operationMetadata, outcomeCanceled), 0.01)
 }
 
 func TestFetchMetadataCancellationInterruptsBackoff(t *testing.T) {

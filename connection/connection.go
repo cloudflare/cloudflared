@@ -62,6 +62,10 @@ type TunnelProperties struct {
 	QuickTunnelAuthorizer HTTPRequestAuthorizer
 }
 
+func (t *TunnelProperties) IsQuickTunnel() bool {
+	return t.QuickTunnelUrl != ""
+}
+
 // Credentials are stored in the credentials file and contain all info needed to run a tunnel.
 type Credentials struct {
 	AccountTag   string
