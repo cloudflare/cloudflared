@@ -3,6 +3,7 @@ package connection
 import (
 	"context"
 	"encoding/base64"
+	gojson "encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -74,6 +75,16 @@ type Credentials struct {
 	Endpoint     string
 }
 
+// UnmarshalJSON decodes tunnel credentials and normalizes the endpoint to lowercase.
+func (c *Credentials) UnmarshalJSON(data []byte) error {
+	type wireCredentials Credentials
+	if err := gojson.Unmarshal(data, (*wireCredentials)(c)); err != nil {
+		return err
+	}
+	c.Endpoint = strings.ToLower(c.Endpoint)
+	return nil
+}
+
 func (c *Credentials) Auth() pogs.TunnelAuth {
 	return pogs.TunnelAuth{
 		AccountTag:   c.AccountTag,
@@ -87,6 +98,16 @@ type TunnelToken struct {
 	TunnelSecret []byte    `json:"s"`
 	TunnelID     uuid.UUID `json:"t"`
 	Endpoint     string    `json:"e,omitempty"`
+}
+
+// UnmarshalJSON decodes a tunnel token and normalizes the endpoint to lowercase.
+func (t *TunnelToken) UnmarshalJSON(data []byte) error {
+	type wireToken TunnelToken
+	if err := gojson.Unmarshal(data, (*wireToken)(t)); err != nil {
+		return err
+	}
+	t.Endpoint = strings.ToLower(t.Endpoint)
+	return nil
 }
 
 func (t TunnelToken) Credentials() Credentials {
