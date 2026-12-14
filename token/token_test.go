@@ -3,6 +3,7 @@ package token
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -876,4 +877,37 @@ func TestGetAppTokenIfExists_ValidatesAudience(t *testing.T) {
 	token, err = GetAppTokenIfExists(appInfo)
 	require.NoError(t, err)
 	assert.Equal(t, matchingToken, token)
+}
+
+// Access issues tokens with the header keys in the order typ, alg, kid. The
+// signature covers those exact bytes, so a cached token must be returned as
+// stored, not re-serialized with sorted header keys.
+func TestGetTokenIfExists_ReturnsCachedTokenUnchanged(t *testing.T) {
+	useTempHome(t)
+
+	enc := base64.RawURLEncoding.EncodeToString
+	payload, err := json.Marshal(map[string]any{
+		"aud": []string{"expected-aud"},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	require.NoError(t, err)
+	cached := enc([]byte(`{"typ":"JWT","alg":"RS256","kid":"token-key"}`)) + "." + enc(payload) + "." + enc([]byte("signature"))
+
+	appInfo := &AppInfo{AppAUD: "expected-aud", AppHostname: "app.example.com"}
+	appPath, err := GenerateAppTokenFilePathFromURL(appInfo.AppHostname, appInfo.AppAUD, keyName)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(appPath, []byte(cached+"\n"), 0600))
+
+	token, err := GetAppTokenIfExists(appInfo)
+	require.NoError(t, err)
+	assert.Equal(t, cached, token)
+
+	authDomain := "example.cloudflareaccess.com"
+	orgPath, err := generateOrgTokenFilePathFromURL(authDomain)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(orgPath, []byte(cached+"\n"), 0600))
+
+	token, err = GetOrgTokenIfExists(authDomain)
+	require.NoError(t, err)
+	assert.Equal(t, cached, token)
 }
