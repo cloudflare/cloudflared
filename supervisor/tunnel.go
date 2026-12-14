@@ -518,7 +518,12 @@ func (e *EdgeTunnelServer) serveConnection(
 
 		connLog.Logger().Info().Msgf("Tunnel connection curve preferences: %v", tlsConfig.CurvePreferences)
 
-		edgeConn, err := edgediscovery.DialEdge(ctx, dialTimeout, tlsConfig, addr.TCP, e.edgeBindAddr)
+		var edgeConn net.Conn
+		if addr.Host != "" {
+			edgeConn, err = edgediscovery.DialEdgeViaProxy(ctx, dialTimeout, tlsConfig, addr.Host)
+		} else {
+			edgeConn, err = edgediscovery.DialEdge(ctx, dialTimeout, tlsConfig, addr.TCP, e.edgeBindAddr)
+		}
 		if err != nil {
 			// Parent cancellation is shutdown, not an edge connectivity failure.
 			// The caller will observe ctx.Err and stop without applying retry policy.
