@@ -1,2 +1,9 @@
 # Add vulnerability IDs (e.g., GO-2022-0450) to ignore, one per line.
 # You can also add comments on the same line after the ID.
+# Remove these standard-library exceptions once CI uses Go 1.27.5 or later.
+GO-2026-7037 # net/http, net/http/httputil, mime/multipart
+GO-2026-7038 # encoding/json
+GO-2026-7039 # mime/multipart
+GO-2026-7049 # net/http
+GO-2026-7051 # net/http; the x/net advisory is fixed in v0.64.0
+GO-2026-7052 # net/http/httputil; the x/net advisory is fixed in v0.64.0

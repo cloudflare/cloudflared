@@ -4,14 +4,28 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/quic-go/quic-go"
+
 	tunnelpogs "github.com/cloudflare/cloudflared/tunnelrpc/pogs"
 )
 
 const (
 	DuplicateConnectionError = "EDUPCONN"
+	// RateLimitExceededRegistrationCode is the code the edge sends in
+	// ConnectionError.cause when the tunnel reached its connection limit, like
+	// EDUPCONN. It is exported so the edge can emit the exact same value.
+	RateLimitExceededRegistrationCode = "RateLimitExceeded"
+	// RegionChangeQUICCode tells the connector that the account region changed.
+	RegionChangeQUICCode quic.ApplicationErrorCode = 10002
 )
 
 var ErrDuplicateConnection = errors.New("already connected to this server, trying another address")
+
+// ErrRateLimitExceeded indicates that the edge rejected registration because the tunnel is at its connection limit.
+var ErrRateLimitExceeded = errors.New(RateLimitExceededRegistrationCode + ": tunnel connection limit exceeded; stop another connector or reduce the number of connections before retrying")
+
+// ErrRegionChanged requests a restart of the entire HA connection group.
+var ErrRegionChanged = errors.New("account region changed")
 
 // Dial to edge server with quic failed
 type EdgeQuicDialError struct {
@@ -41,6 +55,9 @@ func (e ServerRegisterTunnelError) Unwrap() error {
 }
 
 func serverRegistrationErrorFromRPC(err error) ServerRegisterTunnelError {
+	if err.Error() == RateLimitExceededRegistrationCode {
+		return ServerRegisterTunnelError{Cause: ErrRateLimitExceeded, Permanent: true}
+	}
 	if retryable, ok := err.(*tunnelpogs.RetryableError); ok {
 		return ServerRegisterTunnelError{
 			Cause:     retryable.Unwrap(),

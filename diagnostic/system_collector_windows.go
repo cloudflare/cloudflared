@@ -109,11 +109,10 @@ func collectMemoryInformation(ctx context.Context) (*MemoryInformation, string, 
 
 	output := string(stdout)
 
-	// the result of the command above will return values in bytes hence
-	// they need to be converted to kilobytes
+	// Win32_OperatingSystem reports both values in kilobytes, the unit
+	// MemoryInformation holds: no conversion is needed
 	mapper := func(field string) (uint64, error) {
-		value, err := strconv.ParseUint(field, 10, 64)
-		return uint64(float64(value) * kiloBytesScale), err
+		return strconv.ParseUint(field, 10, 64)
 	}
 
 	memoryInfo, err := ParseMemoryInformationFromKV(output, memoryTotalPrefix, memoryAvailablePrefix, mapper)

@@ -1,6 +1,7 @@
 package allregions
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 
@@ -20,7 +21,7 @@ type Regions struct {
 
 // ResolveEdge resolves the Cloudflare edge, returning all regions discovered.
 func ResolveEdge(log *zerolog.Logger, region string, overrideIPVersion ConfigIPVersion) (*Regions, error) {
-	edgeAddrs, err := EdgeDiscovery(log, RegionalServiceName(region))
+	edgeAddrs, err := EdgeDiscovery(context.Background(), log, RegionalServiceName(region))
 	if err != nil {
 		return nil, err
 	}

@@ -83,7 +83,7 @@ func Run(ctx context.Context, caCert string, cfg Config, pqMode features.PostQua
 	var resolvedTargets []ResolvedTarget
 	if len(cfg.EdgeAddrs) > 0 {
 		// Static path: explicit --edge addresses, one ResolvedTarget per addr.
-		resolvedTargets = resolveStaticEdge(cfg.EdgeAddrs, log)
+		resolvedTargets = resolveStaticEdge(ctx, cfg.EdgeAddrs, log)
 	} else {
 		// Normal path: SRV-based discovery; DNS rows carry Pass or Fail status.
 		resolvedTargets = runDNSProbe(ctx, runDialers.DNSResolver, cfg.Region)
@@ -155,6 +155,14 @@ func Run(ctx context.Context, caCert string, cfg Config, pqMode features.PostQua
 
 		results.QUIC = <-quicCh
 		results.HTTP2 = <-http2Ch
+	}
+
+	// Keep the cancellation reason for targets whose resolution was skipped.
+	for i, dns := range dnsResults {
+		if dns.ProbeStatus == Skip {
+			results.QUIC[i] = skipResult(ProbeTypeQUIC, componentUDPConnectivity, dns.Target, dns.Details)
+			results.HTTP2[i] = skipResult(ProbeTypeHTTP2, componentTCPConnectivity, dns.Target, dns.Details)
+		}
 	}
 
 	results.ManagementAPI = <-mgmtCh

@@ -1,7 +1,7 @@
 # use a builder image for building cloudflare
 ARG TARGET_GOOS
 ARG TARGET_GOARCH
-FROM golang:1.27.3 AS builder
+FROM golang:1.27.4 AS builder
 ARG TARGET_GOOS
 ARG TARGET_GOARCH
 ARG GOPROXY=https://athens.cfdata.org|https://proxy.golang.org|direct
@@ -27,7 +27,7 @@ COPY . .
 RUN make cloudflared
 
 # use a distroless base image with glibc
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:f9518b74815721f537a7458cc693b4406208c04fce23bbffab511516117f34fd
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75
 
 LABEL org.opencontainers.image.source="https://github.com/cloudflare/cloudflared"
 

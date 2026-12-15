@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/netip"
@@ -115,7 +116,7 @@ func TestRun_AllPass(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	// twoRegionAddrs has 2 regions × 1 V4 address each = 2 dials per transport.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).Times(2)
@@ -166,7 +167,7 @@ func TestRun_EdgeTransportSettings(t *testing.T) {
 				},
 			}
 			groups := twoRegionAddrsBothFamilies()
-			dns.EXPECT().Resolve("").Return(groups, nil)
+			dns.EXPECT().Resolve(gomock.Any(), "").Return(groups, nil)
 			for _, group := range groups {
 				for _, addr := range group {
 					if tc.ipVersion == allregions.IPv4Only && addr.IPVersion != allregions.V4 ||
@@ -201,7 +202,7 @@ func TestRun_QUICBlocked(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -232,7 +233,7 @@ func TestRun_HTTP2Blocked(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, errors.New("connection refused")).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -262,7 +263,7 @@ func TestRun_BothTransportsBlocked(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, errors.New("blocked")).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -293,7 +294,7 @@ func TestRun_PartialRegionQUICFail(t *testing.T) {
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
 	// Two regions: 1.2.3.4 (region1) and 5.6.7.8 (region2).
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 
 	// TCP/HTTP2: both regions pass.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -335,7 +336,7 @@ func TestRun_DNSFail_SkipsTransports(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).
 		Return(nil, errors.New("no such host")).AnyTimes()
 	// Transport dialers must NOT be called when DNS fails.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
@@ -372,7 +373,7 @@ func TestRun_ManagementAPIFail(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	// twoRegionAddrs has 2 regions × 1 V4 address each; each succeeds on first try.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).Times(2)
@@ -405,7 +406,7 @@ func TestRun_RegionFlagForwardedToDNS(t *testing.T) {
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
 	// The region string must be forwarded verbatim to the DNS resolver.
-	dns.EXPECT().Resolve("us").Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), "us").Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).Times(2)
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -439,7 +440,7 @@ func TestRun_QUICUsesProbeConnIndex(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).Times(2)
 	// connIndex must be the reserved sentinel (math.MaxUint8 = 255), never 0.
@@ -468,7 +469,7 @@ func TestRun_BothFamiliesProbed(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
 	// 2 regions × 2 families = 4 dial calls each for QUIC and HTTP/2.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).Times(4)
@@ -511,7 +512,7 @@ func TestRun_IPVersionRestriction(t *testing.T) {
 			mgmt := mocks.NewMockManagementDialer(ctrl)
 			fakeQUICConn := newFakeQUICConn(ctrl)
 
-			dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
+			dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
 			// 2 regions × 1 addr per restricted family = 2 dials each.
 			tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(nopConn{}, nil).Times(2)
@@ -554,7 +555,7 @@ func TestRun_BlackholedIPv6DoesNotStarveOtherRegions(t *testing.T) {
 			quicD := mocks.NewMockQUICDialer(ctrl)
 			mgmt := mocks.NewMockManagementDialer(ctrl)
 
-			dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
+			dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
 			quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, _ *quic.Config, _ *tls.Config, addr netip.AddrPort, _ net.IP, _ uint8, _ *zerolog.Logger, _ dialopts.DialOpts) (cfdquic.QUICConnection, error) {
 					if tc.blackholeQUIC && !addr.Addr().Unmap().Is4() {
@@ -617,6 +618,57 @@ func TestRun_BlackholedFirstAddrDoesNotStarveGroup(t *testing.T) {
 // TestRun_EdgeAddrs_SingleAddr verifies that a single --edge addr bypasses DNS
 // probing. The report contains one DNS Skip row, transport rows labeled with
 // the raw addr string, and the Management API row.
+func TestRun_EdgeAddrs_CancellationKeepsUntriedTargets(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		attempted []string
+	}{
+		{name: "canceled before discovery"},
+		{name: "canceled after a successful lookup", attempted: []string{"127.0.0.1:7844", "invalid-address"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// Cancel when the invalid address is reported, after the first lookup succeeds.
+			log := zerolog.New(io.Discard).Hook(zerolog.HookFunc(func(_ *zerolog.Event, level zerolog.Level, _ string) {
+				if level == zerolog.ErrorLevel {
+					cancel()
+				}
+			}))
+			ctrl := gomock.NewController(t)
+			tcp := mocks.NewMockTCPDialer(ctrl)
+			quic := mocks.NewMockQUICDialer(ctrl)
+			mgmt := mocks.NewMockManagementDialer(ctrl)
+			mgmt.EXPECT().DialContext(gomock.Any(), "tcp", targetAPI).Return(nil, context.Canceled)
+			if len(tc.attempted) == 0 {
+				cancel()
+			} else {
+				tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 7844}, gomock.Any()).Return(nil, context.Canceled)
+				quic.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, context.Canceled)
+			}
+			untried := []string{"127.0.0.2:7844", "127.0.0.3:7844"}
+			addrs := append(tc.attempted, untried...)
+			report := Run(ctx, emptyCert, Config{EdgeAddrs: addrs, IPVersion: allregions.Auto}, features.PostQuantumPrefer, &log,
+				RunDialers{TCPDialer: tcp, QUICDialer: quic, ManagementDialer: mgmt})
+			require.Len(t, report.Results, 3*len(addrs)+1)
+			for _, target := range untried {
+				var types []ProbeType
+				for _, row := range report.Results {
+					if row.Target == target {
+						types = append(types, row.Type)
+						assert.Equal(t, Skip, row.ProbeStatus)
+						assert.Equal(t, context.Canceled.Error(), row.Details)
+					}
+				}
+				assert.ElementsMatch(t, []ProbeType{ProbeTypeDNS, ProbeTypeQUIC, ProbeTypeHTTP2}, types)
+			}
+		})
+	}
+}
+
 func TestRun_EdgeAddrs_SingleAddr(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)
@@ -628,7 +680,7 @@ func TestRun_EdgeAddrs_SingleAddr(t *testing.T) {
 
 	// DNS resolver must NOT be called when EdgeAddrs is set.
 	dns := mocks.NewMockDNSResolver(ctrl)
-	dns.EXPECT().Resolve(gomock.Any()).Times(0)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Times(0)
 
 	// One addr resolves to one group → one dial per transport.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -667,7 +719,7 @@ func TestRun_EdgeAddrs_MultipleAddrs(t *testing.T) {
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
 	dns := mocks.NewMockDNSResolver(ctrl)
-	dns.EXPECT().Resolve(gomock.Any()).Times(0)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Times(0)
 
 	// Two addrs → two groups → two dials per transport.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -709,7 +761,7 @@ func TestRun_EdgeAddrs_UnresolvableAddr(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
 	dns := mocks.NewMockDNSResolver(ctrl)
-	dns.EXPECT().Resolve(gomock.Any()).Times(0)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Times(0)
 
 	// Unresolvable addr → no groups → no transport dials.
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
@@ -752,7 +804,7 @@ func TestRun_ProtocolOverride_HTTP2_BothPass(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -788,7 +840,7 @@ func TestRun_ProtocolOverride_QUIC_BothPass(t *testing.T) {
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 	fakeQUICConn := newFakeQUICConn(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -821,7 +873,7 @@ func TestRun_ProtocolOverride_HTTP2_QUICBlocked(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nopConn{}, nil).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -854,7 +906,7 @@ func TestRun_ProtocolOverride_HTTP2_BothBlocked(t *testing.T) {
 	quicD := mocks.NewMockQUICDialer(ctrl)
 	mgmt := mocks.NewMockManagementDialer(ctrl)
 
-	dns.EXPECT().Resolve(gomock.Any()).Return(twoRegionAddrs(), nil)
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrs(), nil)
 	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, errors.New("blocked")).AnyTimes()
 	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).

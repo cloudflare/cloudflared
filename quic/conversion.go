@@ -29,6 +29,8 @@ func packetTypeString(pt qlog.PacketType) string {
 		qlog.PacketTypeVersionNegotiation,
 		qlog.PacketTypeStatelessReset:
 		return string(pt)
+	case qlog.PacketTypeUnknown:
+		return "unknown_packet_type"
 	default:
 		return "unknown_packet_type"
 	}
@@ -38,7 +40,7 @@ func packetTypeString(pt qlog.PacketType) string {
 // The allowlist passes known values through and guards against unbounded cardinality.
 func packetDropReasonString(reason qlog.PacketDropReason) string {
 	switch reason {
-	case qlog.PacketDropKeyUnavailable,
+	case qlog.PacketDropKeysUnavailable,
 		qlog.PacketDropUnknownConnectionID,
 		qlog.PacketDropHeaderParseError,
 		qlog.PacketDropPayloadDecryptError,
