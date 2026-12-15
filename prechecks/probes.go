@@ -72,8 +72,8 @@ type EdgeDNSResolver struct {
 	Log *zerolog.Logger
 }
 
-func (r *EdgeDNSResolver) Resolve(region string) ([][]*allregions.EdgeAddr, error) {
-	return allregions.EdgeDiscovery(r.Log, allregions.RegionalServiceName(region))
+func (r *EdgeDNSResolver) Resolve(ctx context.Context, region string) ([][]*allregions.EdgeAddr, error) {
+	return allregions.EdgeDiscovery(ctx, r.Log, allregions.RegionalServiceName(region))
 }
 
 type EdgeTCPDialer struct{}
@@ -142,13 +142,14 @@ func probeTLSConfig(caCert string, p connection.Protocol, pqMode features.PostQu
 // resolution fails entirely, every ResolvedTarget will carry a Fail DNSResult
 // and nil Addrs.
 func probeDNS(
+	ctx context.Context,
 	resolver DNSResolver,
 	region string,
 ) []ResolvedTarget {
 	region1Target, region2Target := regionTargets(region)
 	targets := []string{region1Target, region2Target}
 
-	addrGroups, err := resolver.Resolve(region)
+	addrGroups, err := resolver.Resolve(ctx, region)
 	if err != nil || len(addrGroups) == 0 {
 		detail := dnsNoAddressesReturned
 		if err != nil {
@@ -352,7 +353,7 @@ func addrsByFamily(group []*allregions.EdgeAddr, ipVersion allregions.ConfigIPVe
 func runDNSProbe(ctx context.Context, resolver DNSResolver, region string) []ResolvedTarget {
 	var targets []ResolvedTarget
 	withRetry(ctx, maxRetries, func() bool {
-		targets = probeDNS(resolver, region)
+		targets = probeDNS(ctx, resolver, region)
 		for _, t := range targets {
 			if t.DNSResult.ProbeStatus == Fail {
 				return false
@@ -363,12 +364,16 @@ func runDNSProbe(ctx context.Context, resolver DNSResolver, region string) []Res
 	return targets
 }
 
-// resolveStaticEdge resolves each --edge addr individually, returning one
-// ResolvedTarget per addr. Unresolvable addrs produce a Fail ResolvedTarget
-// with nil Addrs so the report shows which addresses could not be reached.
-func resolveStaticEdge(addrs []string, log *zerolog.Logger) []ResolvedTarget {
+// resolveStaticEdge returns one ResolvedTarget per --edge address, even when canceled.
+func resolveStaticEdge(ctx context.Context, addrs []string, log *zerolog.Logger) []ResolvedTarget {
 	targets := make([]ResolvedTarget, 0, len(addrs))
 	for _, addr := range addrs {
+		if err := ctx.Err(); err != nil {
+			targets = append(targets, ResolvedTarget{
+				DNSResult: newDNSCheckResult(addr, Skip, err.Error(), ""),
+			})
+			continue
+		}
 		resolved := allregions.ResolveAddrs([]string{addr}, log)
 		if len(resolved) > 0 {
 			targets = append(targets, ResolvedTarget{
