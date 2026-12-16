@@ -103,6 +103,11 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 	tracker := tunnelstate.NewConnTracker(config.Log)
 	log := NewConnAwareLogger(config.Log, tracker, config.Observer)
 
+	bootstrapClient, err := bootstrap.NewClientWithBaseURL(config.TunnelAPIURL, config.BootstrapBackoffRetries, log.Logger())
+	if err != nil {
+		return nil, fmt.Errorf("configure tunnel bootstrap: %w", err)
+	}
+
 	edgeAddrHandler := NewIPAddrFallback(config.MaxEdgeAddrRetries)
 	edgeBindAddr := config.EdgeBindAddr
 
@@ -122,12 +127,6 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 		gracefulShutdownC: gracefulShutdownC,
 		connAwareLogger:   log,
 	}
-
-	var credentialEndpoint string
-	if config.NamedTunnel != nil {
-		credentialEndpoint = config.NamedTunnel.Credentials.Endpoint
-	}
-	bootstrapClient := bootstrap.NewClient(credentialEndpoint, config.BootstrapBackoffRetries, log.Logger())
 
 	return &Supervisor{
 		config:                  config,

@@ -19,6 +19,7 @@ import (
 	"github.com/urfave/cli/v2"
 	"github.com/urfave/cli/v2/altsrc"
 
+	"github.com/cloudflare/cloudflared/bootstrap"
 	"github.com/cloudflare/cloudflared/cfapi"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
 	cfdflags "github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
@@ -122,6 +123,8 @@ var (
 		"id",
 		cfdflags.LBPool,
 		cfdflags.ApiURL,
+		cfdflags.TunnelAPIURL,
+		cfdflags.FedTunnelAPIURL,
 		cfdflags.MetricsUpdateFreq,
 		cfdflags.Tag,
 		"heartbeat-interval",
@@ -910,6 +913,20 @@ and virtualized host network stacks from each other`,
 func configureProxyFlags(shouldHide bool) []cli.Flag {
 	//nolint: prealloc
 	flags := []cli.Flag{
+		altsrc.NewStringFlag(&cli.StringFlag{
+			Name:    cfdflags.TunnelAPIURL,
+			Usage:   "Base URL for global tunnel bootstrap.",
+			Value:   bootstrap.GlobalBaseURL,
+			EnvVars: []string{"TUNNEL_API_BASE_URL"},
+			Hidden:  true,
+		}),
+		altsrc.NewStringFlag(&cli.StringFlag{
+			Name:    cfdflags.FedTunnelAPIURL,
+			Usage:   "Base URL for FedRAMP tunnel bootstrap.",
+			Value:   bootstrap.FedBaseURL,
+			EnvVars: []string{"TUNNEL_FED_API_BASE_URL"},
+			Hidden:  true,
+		}),
 		altsrc.NewStringFlag(&cli.StringFlag{
 			Name:    "url",
 			Value:   "http://localhost:8080",

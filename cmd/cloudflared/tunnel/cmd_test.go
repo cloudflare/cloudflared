@@ -2,19 +2,24 @@ package tunnel
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
 	"github.com/urfave/cli/v2/altsrc"
 
+	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
 	cfdflags "github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
+	"github.com/cloudflare/cloudflared/connection"
+	"github.com/cloudflare/cloudflared/credentials"
 )
 
 func TestLogClientOptionsRedactsAllowedMail(t *testing.T) {
@@ -112,6 +117,60 @@ allowed-mail:
 
 			err := app.Run(args)
 			require.ErrorContains(t, err, "--allowed-mail is only supported for Quick Tunnels")
+		})
+	}
+}
+
+func TestTunnelAPIURL(t *testing.T) {
+	// CLI flags and the metrics registerer are shared across invocations.
+	original := prometheus.DefaultRegisterer
+	t.Cleanup(func() { prometheus.DefaultRegisterer = original })
+	t.Setenv("TUNNEL_FED_API_BASE_URL", "")
+	require.NoError(t, os.Unsetenv("TUNNEL_FED_API_BASE_URL"))
+	const (
+		fromConfig = "http://config:8080"
+		fromEnv    = "http://env:8080"
+		fromCLI    = "https://cli.example"
+	)
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte("tunnel-api-url: "+fromConfig+"\n"), 0600))
+	for _, tc := range []struct {
+		name, endpoint, env string
+		args                []string
+		want                string
+	}{
+		{"global default", "", "", []string{"run"}, "https://api.cftunnel.com"},
+		{"fed ignores global override", credentials.FedEndpoint, fromEnv, []string{"run"}, "https://api.fed.cftunnel.com"},
+		{"config", "", "", []string{"--config", configPath, "run"}, fromConfig},
+		{"env overrides config", "", fromEnv, []string{"--config", configPath, "run"}, fromEnv},
+		{"tunnel flag overrides env", "", fromEnv, []string{"--tunnel-api-url", fromCLI, "run"}, fromCLI},
+		{"fed run flag", credentials.FedEndpoint, fromEnv, []string{"run", "--fed-tunnel-api-url", fromCLI}, fromCLI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TUNNEL_API_BASE_URL", tc.env)
+			if tc.env == "" {
+				// altsrc treats even an empty environment variable as an override.
+				require.NoError(t, os.Unsetenv("TUNNEL_API_BASE_URL"))
+			}
+			prometheus.DefaultRegisterer = prometheus.NewRegistry()
+			run := buildRunCommand()
+			run.Action = func(c *cli.Context) error {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel() // Skip the remote feature lookup.
+				log := zerolog.Nop()
+				cfg, _, err := prepareTunnelConfig(ctx, c, cliutil.GetBuildInfo("", "test"), &log,
+					connection.NewObserver(&log), &connection.TunnelProperties{Credentials: connection.Credentials{Endpoint: tc.endpoint}})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, cfg.TunnelAPIURL)
+				return nil
+			}
+			if tc.args[0] == "--config" {
+				run.Action = cliutil.ConfiguredAction(run.Action)
+			}
+			app := cli.NewApp()
+			app.Commands = []*cli.Command{buildTunnelCommand([]*cli.Command{run})}
+			args := []string{"cloudflared", "tunnel", "--url", "http://localhost:8080"}
+			require.NoError(t, app.Run(append(args, tc.args...)))
 		})
 	}
 }
