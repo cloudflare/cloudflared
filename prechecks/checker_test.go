@@ -2,14 +2,19 @@ package prechecks
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"math"
 	"net"
+	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/quic-go/quic-go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +22,7 @@ import (
 
 	"github.com/cloudflare/cloudflared/connection"
 	"github.com/cloudflare/cloudflared/connection/dialopts"
+	cfdcrypto "github.com/cloudflare/cloudflared/crypto"
 	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/features"
 	"github.com/cloudflare/cloudflared/mocks"
@@ -133,17 +139,104 @@ func TestRun_AllPass(t *testing.T) {
 	assert.False(t, report.hasWarn())
 }
 
+func TestRun_BootstrapProbeTLSQUIC(t *testing.T) {
+	t.Parallel()
+
+	http2Edge := newBootstrapProbeTLSServer(t)
+	edge, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{
+		Certificates: http2Edge.TLS.Certificates,
+		NextProtos:   connection.QUIC.ProbeTLSSettings().NextProtos,
+		MinVersion:   tls.VersionTLS13,
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, edge.Close()) })
+	udpAddr, ok := edge.Addr().(*net.UDPAddr)
+	require.True(t, ok)
+	tcpAddr, ok := http2Edge.Listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	addr := &allregions.EdgeAddr{TCP: tcpAddr, UDP: udpAddr, IPVersion: allregions.V4}
+
+	ctrl := gomock.NewController(t)
+	tcp := mocks.NewMockTCPDialer(ctrl)
+	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), addr.TCP, gomock.Any()).Return(nopConn{}, nil)
+	requireBootstrapProbeTLSPass(t, ctrl, http2Edge.Certificate(), addr, ProbeTypeQUIC, RunDialers{
+		TCPDialer:  tcp,
+		QUICDialer: &EdgeQUICDialer{},
+	})
+}
+
+func TestRun_BootstrapProbeTLSHTTP2(t *testing.T) {
+	t.Parallel()
+
+	http2Edge := newBootstrapProbeTLSServer(t)
+	tcpAddr, ok := http2Edge.Listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	addr := &allregions.EdgeAddr{
+		TCP:       tcpAddr,
+		UDP:       &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 7844},
+		IPVersion: allregions.V4,
+	}
+
+	ctrl := gomock.NewController(t)
+	quicDialer := mocks.NewMockQUICDialer(ctrl)
+	quicDialer.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), addr.UDP.AddrPort(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(newFakeQUICConn(ctrl), nil)
+	requireBootstrapProbeTLSPass(t, ctrl, http2Edge.Certificate(), addr, ProbeTypeHTTP2, RunDialers{
+		TCPDialer:  &EdgeTCPDialer{},
+		QUICDialer: quicDialer,
+	})
+}
+
+func newBootstrapProbeTLSServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	http2Edge := httptest.NewUnstartedServer(nil)
+	http2Edge.EnableHTTP2 = true
+	http2Edge.StartTLS()
+	t.Cleanup(http2Edge.Close)
+	return http2Edge
+}
+
+func requireBootstrapProbeTLSPass(t *testing.T, ctrl *gomock.Controller, cert *x509.Certificate, addr *allregions.EdgeAddr, probe ProbeType, dialers RunDialers) {
+	t.Helper()
+
+	require.NotEmpty(t, cert.DNSNames)
+	probeRoots := x509.NewCertPool()
+	probeRoots.AddCert(cert)
+
+	dns := mocks.NewMockDNSResolver(ctrl)
+	dns.EXPECT().Resolve(gomock.Any(), "").Return([][]*allregions.EdgeAddr{{addr}}, nil)
+	mgmt := mocks.NewMockManagementDialer(ctrl)
+	mgmt.EXPECT().DialContext(gomock.Any(), "tcp", targetAPI).Return(nopConn{}, nil)
+	dialers.DNSResolver = dns
+	dialers.ManagementDialer = mgmt
+
+	report := Run(t.Context(), emptyCert, Config{
+		IPVersion:       allregions.IPv4Only,
+		ProbeServerName: cert.DNSNames[0],
+		EdgeTLSConfigs: map[connection.Protocol]*tls.Config{
+			connection.QUIC:  {ServerName: "quic.runtime.example", RootCAs: probeRoots, NextProtos: connection.QUIC.TLSSettings().NextProtos},
+			connection.HTTP2: {ServerName: "h2.runtime.example", RootCAs: probeRoots},
+		},
+	}, features.PostQuantumPrefer, nopLogger(), dialers)
+	index := slices.IndexFunc(report.Results, func(result CheckResult) bool { return result.Type == probe })
+	require.NotEqual(t, -1, index, "missing %v result", probe)
+	result := report.Results[index]
+	assert.Equal(t, Pass, result.ProbeStatus, result.Details)
+}
+
 func TestRun_EdgeTransportSettings(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name      string
-		bindAddr  net.IP
-		ipVersion allregions.ConfigIPVersion
+		name            string
+		bindAddr        net.IP
+		ipVersion       allregions.ConfigIPVersion
+		probeServerName string
 	}{
 		{name: "unbound", ipVersion: allregions.Auto},
 		{name: "IPv4 source", bindAddr: net.ParseIP("192.0.2.10"), ipVersion: allregions.IPv4Only},
-		{name: "IPv6 source", bindAddr: net.ParseIP("2001:db8::10"), ipVersion: allregions.IPv6Only},
+		{name: "IPv6 source", bindAddr: net.ParseIP("2001:db8::10"), ipVersion: allregions.IPv6Only, probeServerName: "probe.bootstrap.example"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,9 +246,27 @@ func TestRun_EdgeTransportSettings(t *testing.T) {
 			quicD := mocks.NewMockQUICDialer(ctrl)
 			mgmt := mocks.NewMockManagementDialer(ctrl)
 			quicConn := newFakeQUICConn(ctrl)
+			const pqMode = features.PostQuantumStrict
+			edgeTLS := map[connection.Protocol]*tls.Config{
+				connection.QUIC:  {ServerName: "quic.runtime.example", RootCAs: x509.NewCertPool(), NextProtos: []string{"edge-quic"}, MinVersion: tls.VersionTLS13},
+				connection.HTTP2: {ServerName: "h2.runtime.example", RootCAs: x509.NewCertPool(), NextProtos: []string{"edge-h2"}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13},
+			}
+			wantProbeName := "probe.cftunnel.com"
+			if tc.probeServerName != "" {
+				wantProbeName = tc.probeServerName
+			}
+			wantTLS := make(map[connection.Protocol]*tls.Config, len(edgeTLS))
+			for protocol, base := range edgeTLS {
+				effective, err := cfdcrypto.TLSConfigWithCurvePreferences(base, pqMode)
+				require.NoError(t, err)
+				effective.ServerName = wantProbeName
+				wantTLS[protocol] = effective
+			}
 			cfg := Config{
-				IPVersion:    tc.ipVersion,
-				EdgeBindAddr: tc.bindAddr,
+				IPVersion:       tc.ipVersion,
+				EdgeBindAddr:    tc.bindAddr,
+				EdgeTLSConfigs:  edgeTLS,
+				ProbeServerName: tc.probeServerName,
 				QUICConfig: connection.QUICConfigOptions{
 					DisablePathMTUDiscovery:    true,
 					MaxConnectionReceiveWindow: 16 * 1024 * 1024,
@@ -170,19 +281,21 @@ func TestRun_EdgeTransportSettings(t *testing.T) {
 						tc.ipVersion == allregions.IPv6Only && addr.IPVersion != allregions.V6 {
 						continue
 					}
-					tcp.EXPECT().DialEdge(gomock.Any(), perProbeDialTimeout, gomock.Any(), addr.TCP, tc.bindAddr).
+					tcp.EXPECT().DialEdge(gomock.Any(), perProbeDialTimeout, wantTLS[connection.HTTP2], addr.TCP, tc.bindAddr).
 						Return(nopConn{}, nil)
 					quicD.EXPECT().DialQuic(gomock.Any(), connection.NewQUICConfig(addr.UDP.AddrPort(), cfg.QUICConfig),
-						gomock.Any(), addr.UDP.AddrPort(), tc.bindAddr, uint8(math.MaxUint8), gomock.Any(),
+						wantTLS[connection.QUIC], addr.UDP.AddrPort(), tc.bindAddr, uint8(math.MaxUint8), gomock.Any(),
 						dialopts.DialOpts{SkipPortReuse: true}).Return(quicConn, nil)
 				}
 			}
 			mgmt.EXPECT().DialContext(gomock.Any(), "tcp", targetAPI).Return(nopConn{}, nil)
 
-			report := Run(t.Context(), emptyCert, cfg, features.PostQuantumPrefer, nopLogger(), RunDialers{
+			report := Run(t.Context(), emptyCert, cfg, pqMode, nopLogger(), RunDialers{
 				DNSResolver: dns, TCPDialer: tcp, QUICDialer: quicD, ManagementDialer: mgmt,
 			})
 			requireStatuses(t, report, Pass, Pass, Pass, Pass, Pass, Pass, Pass)
+			assert.Equal(t, "quic.runtime.example", edgeTLS[connection.QUIC].ServerName)
+			assert.Equal(t, "h2.runtime.example", edgeTLS[connection.HTTP2].ServerName)
 		})
 	}
 }

@@ -20,6 +20,8 @@ const (
 	// POST /v1/bootstrap is defined by the tunnel-api-worker OpenAPI contract.
 	bootstrapPath       = "v1/bootstrap"
 	bootstrapClientType = "cloudflared"
+	// ProbeSNIKey is the optional key in Response.SNI for startup connectivity probes.
+	ProbeSNIKey = "probe"
 )
 
 type bootstrapRequest struct {

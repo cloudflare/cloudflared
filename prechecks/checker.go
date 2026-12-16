@@ -74,8 +74,8 @@ func Run(ctx context.Context, caCert string, cfg Config, pqMode features.PostQua
 
 	// Build TLS configs once per protocol, applying the same curve preferences
 	// (including post-quantum curves) used by production tunnel connections.
-	quicTLSConfig, quicTLSErr := probeTLSConfig(caCert, connection.QUIC, pqMode)
-	http2TLSConfig, http2TLSErr := probeTLSConfig(caCert, connection.HTTP2, pqMode)
+	quicTLSConfig, quicTLSErr := cfg.probeTLSConfig(caCert, connection.QUIC, pqMode)
+	http2TLSConfig, http2TLSErr := cfg.probeTLSConfig(caCert, connection.HTTP2, pqMode)
 
 	// 1) Resolve edge addresses. Each ResolvedTarget bundles its addr group
 	//    with the DNS CheckResult that labels it, keeping the two in sync.

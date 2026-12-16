@@ -111,29 +111,33 @@ func (d *NetManagementDialer) DialContext(ctx context.Context, network, addr str
 	return d.Dialer.DialContext(ctx, network, addr)
 }
 
-// probeTLSConfig builds a *tls.Config for a pre-check probe using the same
-// certificate pool and curve preferences as the production tunnel. The SNI and
-// NextProtos are taken from p.ProbeTLSSettings() so that the probe SNI is used
-// instead of the production SNI, which avoids noisy logs in origintunneld.
-// Curve preferences are set via cfdcrypto.TLSConfigWithCurvePreferences so that
-// prechecks advertise the same key-exchange algorithms (including post-quantum
-// curves) as the real QUIC/H2 connections.
-func probeTLSConfig(caCert string, p connection.Protocol, pqMode features.PostQuantumMode) (*tls.Config, error) {
+// probeTLSConfig uses the tunnel's effective TLS settings with a probe SNI.
+// Standalone diagnostics build a base config from the protocol defaults.
+func (c Config) probeTLSConfig(caCert string, p connection.Protocol, pqMode features.PostQuantumMode) (*tls.Config, error) {
 	settings := p.ProbeTLSSettings()
 	if settings == nil {
 		return nil, fmt.Errorf("no probe TLS settings for protocol %s", p)
 	}
-	cfg, err := tlsconfig.CreateTunnelConfig(caCert, settings.ServerName)
-	if err != nil {
-		return nil, err
+	serverName := settings.ServerName
+	if c.ProbeServerName != "" {
+		serverName = c.ProbeServerName
 	}
-	if len(settings.NextProtos) > 0 {
-		cfg.NextProtos = settings.NextProtos
+	base := c.EdgeTLSConfigs[p]
+	if c.EdgeTLSConfigs == nil {
+		var err error
+		base, err = tlsconfig.CreateTunnelConfig(caCert, serverName)
+		if err != nil {
+			return nil, err
+		}
+		base.NextProtos = settings.NextProtos
+	} else if base == nil {
+		return nil, fmt.Errorf("missing edge TLS config for protocol %s", p)
 	}
-	cfg, err = cfdcrypto.TLSConfigWithCurvePreferences(cfg, pqMode)
+	cfg, err := cfdcrypto.TLSConfigWithCurvePreferences(base, pqMode)
 	if err != nil {
 		return nil, fmt.Errorf("apply curve preferences: %w", err)
 	}
+	cfg.ServerName = serverName
 	return cfg, nil
 }
 
@@ -185,8 +189,7 @@ func probeDNS(
 // probeQUIC performs a QUIC handshake to a single edge address and returns a
 // CheckResult. The connection is closed immediately after the handshake – no
 // streams are opened and no RPC frames are sent – to avoid triggering the OTD
-// registration timeout (TUN-6732). The probe SNI (probe.cftunnel.com) is used
-// instead of the production quic.cftunnel.com to prevent OTD log noise.
+// registration timeout.
 //
 // A per-probe deadline (perProbeDialTimeout) is applied on top of the parent
 // context so that a single blocked handshake cannot consume the entire suite
@@ -240,9 +243,7 @@ func probeQUIC(
 
 // probeHTTP2 performs a TCP + TLS handshake to a single edge address and
 // returns a CheckResult. The connection is closed immediately after the
-// handshake – no HTTP/2 frames are sent – to keep the probe minimal. The probe
-// SNI (probe.cftunnel.com) is used instead of the production h2.cftunnel.com
-// to prevent OTD log noise.
+// handshake – no HTTP/2 frames are sent – to keep the probe minimal.
 //
 // The dial timeout is capped at perProbeDialTimeout so that a single blocked
 // dial cannot exhaust the entire suite budget.

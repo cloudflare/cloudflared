@@ -3,7 +3,6 @@ package tunnel
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,7 +34,6 @@ import (
 	"github.com/cloudflare/cloudflared/management"
 	"github.com/cloudflare/cloudflared/metrics"
 	"github.com/cloudflare/cloudflared/orchestration"
-	"github.com/cloudflare/cloudflared/prechecks"
 	"github.com/cloudflare/cloudflared/signal"
 	"github.com/cloudflare/cloudflared/supervisor"
 	"github.com/cloudflare/cloudflared/tlsconfig"
@@ -419,16 +417,6 @@ func StartServer(
 	connectorID := tunnelConfig.ClientConfig.ConnectorID
 	precheckReports := diagnostic.NewPrecheckReportStore()
 
-	// Run connectivity pre-checks for cloudflared. This runs in a separate
-	// goroutine, as we want to keep initializing cloudflared while prechecks
-	// are running. Prechecks are controlled via DNS flag for remote kill-switch capability.
-	if !tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().SkipPrechecks && !c.Bool(cfdflags.NoPrechecks) {
-		go func() {
-			report := runPrechecks(c, log, tunnelConfig)
-			precheckReports.Set(report)
-		}()
-	}
-
 	// Disable ICMP packet routing for quick tunnels
 	if namedTunnel.IsQuickTunnel() {
 		tunnelConfig.ICMPRouterServer = nil
@@ -514,50 +502,13 @@ func StartServer(
 		errC <- metrics.ServeMetrics(metricsListener, ctx, metricsConfig, log)
 	}()
 
-	wg.Add(1)
-	go func() {
-		defer func() {
-			wg.Done()
-			log.Info().Msg("Tunnel server stopped")
-		}()
-		errC <- supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, connectedSignal, graceShutdownC)
-	}()
+	wg.Go(func() {
+		defer func() { log.Info().Msg("Tunnel server stopped") }()
+		startPrechecks := scheduleStartupPrechecks(ctx, &wg, tunnelConfig, c.String(cfdflags.Protocol), log, precheckReports)
+		errC <- supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, connectedSignal, graceShutdownC, startPrechecks)
+	})
 
-	gracePeriod, err := gracePeriod(c)
-	if err != nil {
-		return err
-	}
-	return waitToShutdown(&wg, cancel, errC, graceShutdownC, gracePeriod, log)
-}
-
-// runPrechecks executes connectivity pre-checks and logs the results.
-// Pre-checks are diagnostic only and do not gate tunnel startup.
-func runPrechecks(c *cli.Context, log *zerolog.Logger, tunnelConfig *supervisor.TunnelConfig) prechecks.Report {
-	cfg := prechecks.Config{
-		Region:           tunnelConfig.Region,
-		IPVersion:        tunnelConfig.EdgeIPVersion,
-		EdgeBindAddr:     tunnelConfig.EdgeBindAddr,
-		QUICConfig:       tunnelConfig.QUICConfigOptions(),
-		EdgeAddrs:        tunnelConfig.EdgeAddrs,
-		ProtocolOverride: c.String(cfdflags.Protocol),
-	}
-
-	dialers := prechecks.RunDialers{
-		DNSResolver:      &prechecks.EdgeDNSResolver{Log: log},
-		TCPDialer:        &prechecks.EdgeTCPDialer{},
-		QUICDialer:       &prechecks.EdgeQUICDialer{},
-		ManagementDialer: &prechecks.NetManagementDialer{Dialer: net.Dialer{}},
-	}
-
-	pqMode := tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().PostQuantum
-	report := prechecks.Run(c.Context, c.String(cfdflags.CACert), cfg, pqMode, log, dialers)
-
-	// Output the human-readable table
-	cliutil.LogTable(log, report.String(), "CONNECTIVITY PRE-CHECKS")
-
-	// Also log structured results for log aggregation
-	report.LogEvent(log)
-	return report
+	return waitToShutdown(&wg, cancel, errC, graceShutdownC, tunnelConfig.GracePeriod, log)
 }
 
 func waitToShutdown(wg *sync.WaitGroup,

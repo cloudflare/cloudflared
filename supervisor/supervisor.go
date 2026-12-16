@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -58,6 +59,17 @@ type bootstrapFetcher interface {
 	FetchMetadata(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error)
 	FetchRootCAs(context.Context) ([]*x509.Certificate, error)
 }
+
+// StartupBootstrapResult contains a snapshot of the effective edge TLS configs
+// and the optional probe SNI. The configs must be treated as read-only.
+type StartupBootstrapResult struct {
+	ProbeServerName string
+	EdgeTLSConfigs  map[connection.Protocol]*tls.Config
+}
+
+// StartPrechecksFunc launches startup connectivity pre-checks after successful
+// bootstrap and before the first edge connection. It must not block.
+type StartPrechecksFunc func(StartupBootstrapResult)
 
 var errEarlyShutdown = errors.New("shutdown started")
 
@@ -136,11 +148,19 @@ func (s *Supervisor) Run(
 	ctx context.Context,
 	connectedSignal *signal.Signal,
 ) error {
-	if err := s.bootstrapAtStartup(ctx); err != nil {
+	return s.run(ctx, connectedSignal, nil)
+}
+
+func (s *Supervisor) run(ctx context.Context, connectedSignal *signal.Signal, startPrechecks StartPrechecksFunc) error {
+	result, err := s.bootstrapAtStartup(ctx)
+	if err != nil {
 		if errors.Is(err, errEarlyShutdown) {
 			return nil
 		}
 		return err
+	}
+	if result != nil && startPrechecks != nil {
+		startPrechecks(*result)
 	}
 
 	if s.config.ICMPRouterServer != nil {
@@ -158,20 +178,24 @@ func (s *Supervisor) Run(
 }
 
 // bootstrapAtStartup loads edge trust and both SNIs before any edge connection.
-func (s *Supervisor) bootstrapAtStartup(ctx context.Context) error {
-	if s.config.NamedTunnel == nil || !s.config.connectionFeatures().SupportsTunnelBootstrap() {
-		return nil
+func (s *Supervisor) bootstrapAtStartup(ctx context.Context) (*StartupBootstrapResult, error) {
+	if !s.config.ShouldBootstrap() {
+		return nil, nil
 	}
 	if !s.config.EdgeCAOverride {
 		if err := s.loadEdgeRootCAs(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// The Worker is authoritative for both SNIs, so wait for a valid response.
-	if err := s.refreshBootstrap(ctx, connection.ProtocolList...); err != nil {
-		return fmt.Errorf("fetch startup bootstrap metadata: %w", err)
+	metadata, err := s.refreshBootstrap(ctx, connection.ProtocolList...)
+	if err != nil {
+		return nil, fmt.Errorf("fetch startup bootstrap metadata: %w", err)
 	}
-	return nil
+	return &StartupBootstrapResult{
+		ProbeServerName: metadata.SNI[bootstrap.ProbeSNIKey],
+		EdgeTLSConfigs:  maps.Clone(s.config.EdgeTLSConfigs),
+	}, nil
 }
 
 // runWithRegionChanges runs the tunnel connections until shutdown. On an account
@@ -201,7 +225,7 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 
 		// Region-change refresh only applies to QUIC. Preserve the HTTP/2
 		// SNI from startup until the full refresh is implemented (TUN-11529).
-		if err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
+		if _, err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
 			if errors.Is(err, errEarlyShutdown) || ctx.Err() != nil {
 				return nil
 			}
@@ -226,16 +250,16 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 
 // refreshBootstrap replaces TLS configs before the first connection group or
 // after the previous group has drained. Reconnects reuse those configs.
-func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) error {
+func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) (*bootstrap.Response, error) {
 	ctx, cancel := s.bootstrapContext(ctx)
 	defer cancel()
 
 	result, err := s.bootstrapClient.FetchMetadata(ctx, s.config.NamedTunnel.Credentials, s.config.ClientConfig, protocols...)
 	if ctx.Err() != nil {
-		return errEarlyShutdown
+		return nil, errEarlyShutdown
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, protocol := range protocols {
 		config, ok := s.config.EdgeTLSConfigs[protocol]
@@ -248,7 +272,7 @@ func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connecti
 		clone.ServerName = serverName
 		s.config.EdgeTLSConfigs[protocol] = clone
 	}
-	return nil
+	return result, nil
 }
 
 // loadEdgeRootCAs runs once before the HA group starts. The bundle is shared
