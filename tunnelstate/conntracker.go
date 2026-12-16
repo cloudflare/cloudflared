@@ -17,9 +17,11 @@ type ConnTracker struct {
 }
 
 type ConnectionInfo struct {
-	IsConnected bool                `json:"isConnected,omitempty"`
-	Protocol    connection.Protocol `json:"protocol,omitempty"`
-	EdgeAddress net.IP              `json:"edgeAddress,omitempty"`
+	IsConnected        bool                `json:"isConnected,omitempty"`
+	Protocol           connection.Protocol `json:"protocol,omitempty"`
+	EdgeAddress        net.IP              `json:"edgeAddress,omitempty"`
+	KeyExchange        string              `json:"keyExchange,omitempty"`
+	SignatureAlgorithm string              `json:"signatureAlgorithm,omitempty"`
 }
 
 // Convinience struct to extend the connection with its index.
@@ -42,9 +44,11 @@ func (ct *ConnTracker) OnTunnelEvent(c connection.Event) {
 	case connection.Connected:
 		ct.mutex.Lock()
 		ci := ConnectionInfo{
-			IsConnected: true,
-			Protocol:    c.Protocol,
-			EdgeAddress: c.EdgeAddress,
+			IsConnected:        true,
+			Protocol:           c.Protocol,
+			EdgeAddress:        c.EdgeAddress,
+			KeyExchange:        c.TLSInfo.KeyExchange,
+			SignatureAlgorithm: c.TLSInfo.SignatureAlgorithm,
 		}
 		ct.connectionInfo[c.Index] = ci
 		ct.mutex.Unlock()
@@ -54,6 +58,9 @@ func (ct *ConnTracker) OnTunnelEvent(c connection.Event) {
 		ci.IsConnected = false
 		ct.connectionInfo[c.Index] = ci
 		ct.mutex.Unlock()
+	case connection.SetURL:
+		// A Quick Tunnel URL does not change connection state.
+		return
 	default:
 		ct.log.Error().Msgf("Unknown connection event case %v", c)
 	}

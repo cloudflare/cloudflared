@@ -38,6 +38,10 @@ func newTrackerFromConns(t *testing.T, connections []tunnelstate.IndexedConnecti
 			EventType:   connection.Connected,
 			Protocol:    conn.Protocol,
 			EdgeAddress: conn.EdgeAddress,
+			TLSInfo: connection.TLSInfo{
+				KeyExchange:        conn.KeyExchange,
+				SignatureAlgorithm: conn.SignatureAlgorithm,
+			},
 		})
 	}
 
@@ -124,9 +128,11 @@ func TestTunnelStateHandler(t *testing.T) {
 			icmpSources: []string{"172.17.0.3", "::1"},
 			connections: []tunnelstate.IndexedConnectionInfo{{
 				ConnectionInfo: tunnelstate.ConnectionInfo{
-					IsConnected: true,
-					Protocol:    connection.QUIC,
-					EdgeAddress: net.IPv4(100, 100, 100, 100),
+					IsConnected:        true,
+					Protocol:           connection.QUIC,
+					EdgeAddress:        net.IPv4(100, 100, 100, 100),
+					KeyExchange:        "X25519MLKEM768",
+					SignatureAlgorithm: "ML-DSA-44",
 				},
 				Index: 0,
 			}},
