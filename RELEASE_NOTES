@@ -1,3 +1,22 @@
+2026.12.1
+- 2026-12-16 TUN-11642: Use bootstrap TLS settings for startup pre-checks
+- 2026-12-16 chore: Temporarily skip Quick Tunnel component tests
+- 2026-12-16 TUN-11565: Report negotiated edge TLS algorithms
+- 2026-12-15 TUN-11642: Make pre-check honor cancellation
+- 2026-12-14 TUN-11629: adjust tunnel token parsing
+- 2026-12-11 chore: Bump x/net to fix vulncheck
+- 2026-12-10 TUN-11525: Roll out tunnel bootstrap through DNS at startup
+- 2026-12-10 TUN-11510: Fetch root CA for regionalization
+- 2026-12-10 Update gcr.io/distroless/base-debian13:nonroot-amd64 Docker digest to 24469b7
+- 2026-12-10 Update gcr.io/distroless/base-debian13:nonroot Docker digest to b829eaf
+- 2026-12-10 chore: Refresh Distroless runtime image digests
+- 2026-12-10 TUN-11526: Bound tunnel bootstrap retry delays
+- 2026-12-09 ci: follow ci/golang releases instead of a pinned Go image
+- 2026-12-07 chore: Rename the cloudflared tunnel bootstrap feature flag
+- 2026-12-07 TUN-11524: Bootstrap cloudflared before connecting to the edge
+- 2026-12-04 CLIENT-14967: Style the pkg.cloudflare.com landing page like the Cloudflare docs
+- 2026-12-03 TUN-11518: Move cloudflared to the Cloudflare quic-go fork
+
 2026.12.0
 - 2026-12-03 TUN-11560: Run push-github in CI image with openssh-client
 - 2026-12-03 chore: Update Google Distroless image digests
