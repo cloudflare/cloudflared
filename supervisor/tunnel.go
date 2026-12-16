@@ -93,6 +93,11 @@ func (c *TunnelConfig) connectionFeatures() features.FeatureSnapshot {
 	return c.ClientConfig.ConnectionFeaturesSnapshot()
 }
 
+// ShouldBootstrap reports whether this tunnel uses the Worker for startup TLS settings.
+func (c *TunnelConfig) ShouldBootstrap() bool {
+	return c.NamedTunnel != nil && c.connectionFeatures().SupportsTunnelBootstrap()
+}
+
 // QUICConfigOptions returns the edge transport settings shared with prechecks.
 func (c *TunnelConfig) QUICConfigOptions() connection.QUICConfigOptions {
 	return connection.QUICConfigOptions{
@@ -102,18 +107,20 @@ func (c *TunnelConfig) QUICConfigOptions() connection.QUICConfigOptions {
 	}
 }
 
+// StartTunnelDaemon starts the tunnel with an optional launcher for bootstrapped pre-checks.
 func StartTunnelDaemon(
 	ctx context.Context,
 	config *TunnelConfig,
 	orchestrator *orchestration.Orchestrator,
 	connectedSignal *signal.Signal,
 	graceShutdownC <-chan struct{},
+	startPrechecks StartPrechecksFunc,
 ) error {
 	s, err := NewSupervisor(config, orchestrator, graceShutdownC)
 	if err != nil {
 		return err
 	}
-	return s.Run(ctx, connectedSignal)
+	return s.run(ctx, connectedSignal, startPrechecks)
 }
 
 type ConnectivityError struct {

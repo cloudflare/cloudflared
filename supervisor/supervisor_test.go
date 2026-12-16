@@ -129,28 +129,61 @@ func TestStartupBootstrap(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name, responseQUIC, responseHTTP2 string
-		quickTunnelURL                    string
+		name, responseQUIC, responseHTTP2, probeSNI string
+		quickTunnelURL                              string
+		caOverride                                  bool
 	}{
-		{name: "legacy SNIs", responseQUIC: "quic.cftunnel.com", responseHTTP2: "h2.cftunnel.com"},
-		{name: "new SNIs", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example"},
-		{name: "quick tunnel", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example", quickTunnelURL: "test.trycloudflare.com"},
+		{name: "no probe SNI", responseQUIC: "quic.cftunnel.com", responseHTTP2: "h2.cftunnel.com"},
+		{name: "bootstrap roots", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example", probeSNI: "probe.new.example"},
+		{name: "CA override", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example", probeSNI: "probe.new.example", caOverride: true},
+		{name: "quick tunnel", responseQUIC: "quic.new.example", responseHTTP2: "http2.new.example", probeSNI: "probe.new.example", quickTunnelURL: "test.trycloudflare.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			var requests, attempts int
 			var s *Supervisor
+			snis := map[string]string{"quic": tc.responseQUIC, "http2": tc.responseHTTP2}
+			if tc.probeSNI != "" {
+				snis["probe"] = tc.probeSNI
+			}
 			fetch := func(_ context.Context, creds connection.Credentials, config *client.Config, protocols ...connection.Protocol) (*bootstrap.Response, error) {
 				requests++
 				assert.Zero(t, attempts, "bootstrap must run before the first edge attempt")
 				assert.ElementsMatch(t, []connection.Protocol{connection.QUIC, connection.HTTP2}, protocols)
 				assert.Equal(t, s.config.NamedTunnel.Credentials, creds)
 				assert.Same(t, s.config.ClientConfig, config)
-				return &bootstrap.Response{SNI: map[string]string{"quic": tc.responseQUIC, "http2": tc.responseHTTP2}}, nil
+				return &bootstrap.Response{SNI: snis}, nil
 			}
 			s, base := newStartupBootstrapSupervisor(t, startupFeatures{FeaturesList: []string{features.FeatureTunnelBootstrap}}, fetch)
 			s.config.NamedTunnel.QuickTunnelUrl = tc.quickTunnelURL
+			base.RootCAs = x509.NewCertPool()
+			certs, err := tlsconfig.GetCloudflareRootCA()
+			require.NoError(t, err)
+			require.NotEmpty(t, certs)
+			wantRoots := base.RootCAs.Clone()
+			s.config.EdgeCAOverride = tc.caOverride
+			if !tc.caOverride {
+				wantRoots.AddCert(certs[0])
+			}
+			stub, ok := s.bootstrapClient.(*stubBootstrapClient)
+			require.True(t, ok)
+			stub.fetchRootCAs = func(context.Context) ([]*x509.Certificate, error) {
+				return certs[:1], nil
+			}
+
+			var bootstrapNotifications int
+			startPrechecks := func(result StartupBootstrapResult) {
+				bootstrapNotifications++
+				assert.Zero(t, attempts)
+				assert.Equal(t, tc.probeSNI, result.ProbeServerName)
+				for _, protocol := range connection.ProtocolList {
+					cfg := result.EdgeTLSConfigs[protocol]
+					require.NotNil(t, cfg)
+					assert.Same(t, s.config.EdgeTLSConfigs[protocol], cfg)
+					assert.True(t, cfg.RootCAs.Equal(wantRoots))
+				}
+			}
 
 			s.edgeTunnelServer = regionChangeTunnelServer(func(_ context.Context, _ uint8, connected *signal.Signal) error {
 				attempts++
@@ -164,7 +197,8 @@ func TestStartupBootstrap(t *testing.T) {
 				connected.Notify()
 				return nil
 			})
-			require.NoError(t, s.Run(t.Context(), signal.New(make(chan struct{}))))
+			require.NoError(t, s.run(t.Context(), signal.New(make(chan struct{})), startPrechecks))
+			require.Equal(t, 1, bootstrapNotifications)
 			require.Equal(t, 2, attempts, "the second connection attempt must reuse the startup settings")
 			require.Equal(t, 1, requests)
 			require.Equal(t, "default.example", base.ServerName)
@@ -198,7 +232,8 @@ func TestStartupSkipsBootstrap(t *testing.T) {
 				connected.Notify()
 				return nil
 			})
-			require.NoError(t, s.Run(t.Context(), signal.New(make(chan struct{}))))
+			startPrechecks := func(StartupBootstrapResult) { t.Error("unexpected bootstrapped pre-checks") }
+			require.NoError(t, s.run(t.Context(), signal.New(make(chan struct{})), startPrechecks))
 			require.Equal(t, 1, attempts)
 		})
 	}
@@ -275,13 +310,21 @@ func TestRegionChangeDrainsHAAndRefreshesOnce(t *testing.T) {
 				rootFetches++
 				return certs[:1], nil
 			}
+			var bootstrapNotifications int
+			var startupTLS map[connection.Protocol]*tls.Config
+			startPrechecks := func(result StartupBootstrapResult) {
+				bootstrapNotifications++
+				startupTLS = result.EdgeTLSConfigs
+			}
 
-			require.NoError(t, s.Run(ctx, signal.New(make(chan struct{}))))
+			require.NoError(t, s.run(ctx, signal.New(make(chan struct{})), startPrechecks))
+			require.Equal(t, 1, bootstrapNotifications, "region changes must not republish startup TLS settings")
 			require.Equal(t, 1, rootFetches)
 			require.Equal(t, 1, startupFetches)
 			require.Equal(t, int32(1), refreshes.Load())
 			require.Equal(t, int32(2*haConnections), calls.Load(), "expected the original and replacement HA groups")
 			require.Equal(t, "ch.example", s.config.EdgeTLSConfigs[connection.QUIC].ServerName)
+			require.Equal(t, "quic.startup.example", startupTLS[connection.QUIC].ServerName, "region changes must not rewrite the startup snapshot")
 			require.Equal(t, "h2.startup.example", s.config.EdgeTLSConfigs[connection.HTTP2].ServerName)
 			require.NotSame(t, base, s.config.EdgeTLSConfigs[connection.QUIC])
 			require.Same(t, startupRoots, s.config.EdgeTLSConfigs[connection.QUIC].RootCAs, "region changes retain startup trust")
@@ -348,7 +391,8 @@ func TestLoadEdgeRootCAs(t *testing.T) {
 				},
 			}
 
-			require.NoError(t, s.bootstrapAtStartup(t.Context()))
+			_, err = s.bootstrapAtStartup(t.Context())
+			require.NoError(t, err)
 			if !tc.enabled {
 				require.Zero(t, metadataRequests)
 				require.Zero(t, rootRequests)
@@ -392,10 +436,13 @@ func TestStartupRootCAFetchStopsOnGracefulShutdown(t *testing.T) {
 		}
 
 		done := make(chan error, 1)
-		go func() { done <- s.Run(t.Context(), nil) }()
+		notified := false
+		startPrechecks := func(StartupBootstrapResult) { notified = true }
+		go func() { done <- s.run(t.Context(), nil, startPrechecks) }()
 		synctest.Wait()
 		close(shutdown)
 		require.NoError(t, <-done)
+		require.False(t, notified, "shutdown before bootstrap completes must not start pre-checks")
 	})
 }
 
