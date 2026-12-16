@@ -167,6 +167,12 @@ const (
 	// ApiURL is the command line flag used to define the base URL of the API
 	ApiURL = "api-url"
 
+	// TunnelAPIURL sets the global Tunnel API base URL.
+	TunnelAPIURL = "tunnel-api-url"
+
+	// FedTunnelAPIURL sets the FedRAMP Tunnel API base URL.
+	FedTunnelAPIURL = "fed-tunnel-api-url"
+
 	// Virtual DNS resolver service resolver addresses to use instead of dynamically fetching them from the OS.
 	VirtualDNSServiceResolverAddresses = "dns-resolver-addrs"
 

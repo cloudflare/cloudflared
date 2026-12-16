@@ -3,8 +3,12 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -14,8 +18,9 @@ import (
 )
 
 const (
-	globalBaseURL = "https://api.cftunnel.com"
-	fedBaseURL    = "https://api.fed.cftunnel.com"
+	// GlobalBaseURL and FedBaseURL are the default Tunnel API deployments.
+	GlobalBaseURL = "https://api.cftunnel.com"
+	FedBaseURL    = "https://api.fed.cftunnel.com"
 	responseLimit = 64 * 1024
 )
 
@@ -27,16 +32,49 @@ type Client struct {
 	log               *zerolog.Logger
 }
 
+// validateBaseURL checks that rawURL is an absolute HTTP(S) base URL with a
+// non-empty host and no query parameters or fragment.
+func validateBaseURL(rawURL string) error {
+	if rawURL == "" {
+		return errors.New("tunnel API URL cannot be empty")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("parse tunnel API URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("tunnel API URL %q must use http or https scheme", rawURL)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("tunnel API URL %q must include a host", rawURL)
+	}
+	if parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(rawURL, "#") {
+		return fmt.Errorf("tunnel API URL %q must not include query parameters or a fragment", rawURL)
+	}
+	return nil
+}
+
 // NewClient creates a client for the deployment specified by the tunnel
 // credentials' endpoint. Endpoints other than Fed use the global deployment.
 // maxBackoffRetries controls how far the retry delay can grow. Zero caps the
 // delay at the base interval; it does not disable retries.
 func NewClient(endpoint string, maxBackoffRetries uint, log *zerolog.Logger) *Client {
-	baseURL := globalBaseURL
+	baseURL := GlobalBaseURL
 	if endpoint == credentials.FedEndpoint {
-		baseURL = fedBaseURL
+		baseURL = FedBaseURL
 	}
 	return newClient(baseURL, maxBackoffRetries, log)
+}
+
+// NewClientWithBaseURL creates a client targeting an explicit Tunnel API base
+// URL instead of selecting the default deployment from tunnel credentials.
+// maxBackoffRetries controls how far the retry delay can grow. Zero caps the
+// delay at the base interval; it does not disable retries.
+func NewClientWithBaseURL(baseURL string, maxBackoffRetries uint, log *zerolog.Logger) (*Client, error) {
+	if err := validateBaseURL(baseURL); err != nil {
+		return nil, err
+	}
+	return newClient(baseURL, maxBackoffRetries, log), nil
 }
 
 // newClient creates a client with a specific base URL.

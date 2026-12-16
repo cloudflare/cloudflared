@@ -169,6 +169,18 @@ func TestFetchInvalidURL(t *testing.T) {
 	require.ErrorContains(t, err, "join bootstrap URL:")
 }
 
+func TestNewClientWithBaseURLRejectsInvalidURLs(t *testing.T) {
+	t.Parallel()
+	log := zerolog.Nop()
+	for _, rawURL := range []string{
+		"", "://invalid", "mock:8080", "ftp://mock", "https://:8080",
+		"http://mock?key=value", "http://mock#fragment",
+	} {
+		_, err := NewClientWithBaseURL(rawURL, 1, &log)
+		require.Error(t, err, "expected rejection of %q", rawURL)
+	}
+}
+
 func TestFetchUsesDeploymentFromCredentialEndpoint(t *testing.T) {
 	t.Parallel()
 

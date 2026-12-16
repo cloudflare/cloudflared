@@ -4,8 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -123,6 +127,43 @@ func newStartupBootstrapSupervisor(t *testing.T, snapshot startupFeatures, fetch
 	s.config.ClientConfig, err = client.NewConfig("test", "test", snapshot)
 	require.NoError(t, err)
 	return s, base
+}
+
+func TestStartupBootstrapUsesTunnelAPIURL(t *testing.T) {
+	t.Parallel()
+	s, base := newStartupBootstrapSupervisor(t, startupFeatures{FeaturesList: []string{features.FeatureTunnelBootstrap}}, nil)
+	s.config.EdgeCAOverride = false
+	base.RootCAs = x509.NewCertPool()
+	certs, err := tlsconfig.GetCloudflareRootCA()
+	require.NoError(t, err)
+	require.NotEmpty(t, certs)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /mock/v1/root-ca", func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, pem.Encode(w, &pem.Block{Type: "CERTIFICATE", Bytes: certs[0].Raw}))
+	})
+	creds := s.config.NamedTunnel.Credentials
+	mux.HandleFunc("POST /mock/v1/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(bootstrap.Response{
+			AccountTag: creds.AccountTag, TunnelID: creds.TunnelID,
+			SNI: map[string]string{"quic": "quic.mock.example", "http2": "h2.mock.example"},
+		}))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	s.config.TunnelAPIURL = server.URL + "/mock/"
+	s.bootstrapClient, err = bootstrap.NewClientWithBaseURL(s.config.TunnelAPIURL, s.config.BootstrapBackoffRetries, s.log.Logger())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := s.bootstrapAtStartup(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	wantRoots := x509.NewCertPool()
+	wantRoots.AddCert(certs[0])
+	assert.True(t, result.EdgeTLSConfigs[connection.QUIC].RootCAs.Equal(wantRoots))
+	assert.Equal(t, "quic.mock.example", result.EdgeTLSConfigs[connection.QUIC].ServerName)
 }
 
 func TestStartupBootstrap(t *testing.T) {

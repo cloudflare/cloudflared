@@ -60,6 +60,9 @@ type TunnelConfig struct {
 	// BootstrapBackoffRetries caps delay growth without limiting the number of bootstrap attempts.
 	BootstrapBackoffRetries uint
 
+	// TunnelAPIURL is the resolved base URL for tunnel bootstrap.
+	TunnelAPIURL string
+
 	NeedPQ bool
 
 	// NoPrechecks disables connectivity pre-checks at startup.
