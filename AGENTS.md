@@ -86,10 +86,10 @@ Notes on linting:
   with the standard library's `crypto` package. Do NOT duplicate TLS curve
   or cipher selection logic in other packages.
 - `tlsconfig/`: Builds the base `*tls.Config` used for edge connections
-  (`CreateTunnelConfig`) and loads origin/CA pools. Curve selection is
-  intentionally NOT set here; it is applied per-connection from the
-  `crypto/` package so the same config can be cloned and reused across
-  protocols.
+  (`CreateTunnelConfig`, which enforces `MinVersion: tls.VersionTLS13`) and
+  loads origin/CA pools. Curve selection is intentionally NOT set here; it is
+  applied per-connection from the `crypto/` package so the same config can be
+  cloned and reused across protocols.
 - `features/`: Runtime feature flags including `PostQuantumMode`
   (`PostQuantumPrefer` = default, `PostQuantumStrict` = `--post-quantum`).
 
@@ -203,6 +203,10 @@ type TunnelProperties struct {
 
 ### TLS & Post-Quantum key exchange
 
+- All edge TLS configurations (QUIC, HTTP/2, and edge connectivity pre-check
+  probes) enforce `MinVersion: tls.VersionTLS13` by default via
+  `tlsconfig.CreateTunnelConfig`, regardless of `PostQuantumMode`. Origin TLS
+  configurations remain unchanged.
 - Per-connection TLS configuration for edge connections is built via
   `cfdcrypto.TLSConfigWithCurvePreferences(tlsConfig, pqMode)`. It clones
   the provided `*tls.Config` and sets `CurvePreferences` based on `pqMode`,

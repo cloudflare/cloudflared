@@ -73,8 +73,12 @@ func LoadCustomOriginCA(originCAFilename string) (*x509.CertPool, error) {
 	return certPool, nil
 }
 
+// CreateTunnelConfig builds the base TLS configuration for edge connections.
 func CreateTunnelConfig(caCert string, serverName string) (*tls.Config, error) {
-	tlsConfig := &tls.Config{ServerName: serverName}
+	tlsConfig := &tls.Config{
+		ServerName: serverName,
+		MinVersion: tls.VersionTLS13,
+	}
 	if caCert != "" {
 		caCertPEM, err := os.ReadFile(caCert) //nolint:gosec
 		if err != nil {
