@@ -9,28 +9,24 @@ import (
 	"github.com/cloudflare/cloudflared/features"
 )
 
-// errUnknownPostQuantumMode is returned by GetCurvePreferences when the
+// errUnknownPostQuantumMode is returned by getCurvePreferences when the
 // caller passes a features.PostQuantumMode value that is not one of the
 // documented constants. It is intentionally unexported: callers should treat
 // any non-nil error as a programming mistake rather than inspecting it.
 var errUnknownPostQuantumMode = errors.New("the provided post quantum mode is unknown")
 
-// P256Kyber768Draft00 is a post-quantum KEM based on Kyber768.
-const P256Kyber768Draft00 = tls.CurveID(0xfe32) // ID 65074
-
-// Canonical curve lists returned by GetCurvePreferences. They are kept
+// Canonical curve lists returned by getCurvePreferences. They are kept
 // package-private so that callers cannot accidentally mutate the shared
-// slice; GetCurvePreferences always returns a clone.
+// slice; getCurvePreferences always returns a clone.
 var (
 	// postQuantumStrictCurves is used when the caller requires a
-	// post-quantum handshake. Only PQ curves (X25519MLKEM768 and the
-	// deprecated P256Kyber768Draft00 for backward compatibility) are
-	// advertised; no classical-only curve is included.
-	postQuantumStrictCurves = []tls.CurveID{tls.X25519MLKEM768, P256Kyber768Draft00}
-	// postQuantumPreferCurves is used for the default "prefer" mode: the PQ
-	// curve is advertised first and the classical CurveP256 is listed as a
-	// fallback so peers without PQ support can still negotiate.
-	postQuantumPreferCurves = []tls.CurveID{tls.X25519MLKEM768, P256Kyber768Draft00, tls.CurveP256}
+	// post-quantum handshake. Only X25519MLKEM768 is advertised; no
+	// classical-only curve is included.
+	postQuantumStrictCurves = []tls.CurveID{tls.X25519MLKEM768}
+	// postQuantumPreferCurves is used for the default "prefer" mode:
+	// X25519MLKEM768 is advertised first and the classical CurveP256 is
+	// listed as a fallback so peers without PQ support can still negotiate.
+	postQuantumPreferCurves = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256}
 )
 
 // getCurvePreferences returns the TLS curve preferences that should be

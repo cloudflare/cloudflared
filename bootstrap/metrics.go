@@ -12,6 +12,13 @@ import (
 	"github.com/cloudflare/cloudflared/connection"
 )
 
+type bootstrapOperation string
+
+const (
+	operationMetadata bootstrapOperation = "metadata"
+	operationRootCA   bootstrapOperation = "root_ca"
+)
+
 const (
 	outcomeSuccess           = "success"
 	outcomeCanceled          = "canceled"
@@ -30,8 +37,8 @@ var attempts = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: connection.MetricsNamespace,
 	Subsystem: "bootstrap",
 	Name:      "attempts_total",
-	Help:      "Number of bootstrap fetch-and-validate attempts by outcome.",
-}, []string{"outcome"})
+	Help:      "Number of bootstrap fetch-and-validate attempts by operation and outcome.",
+}, []string{"operation", "outcome"})
 
 type attemptError struct {
 	outcome string
@@ -57,7 +64,7 @@ func httpOutcome(status int) string {
 }
 
 // recordAttempt counts one completed fetch-and-validate attempt.
-func recordAttempt(ctx context.Context, err error) {
+func recordAttempt(ctx context.Context, operation bootstrapOperation, err error) {
 	outcome := outcomeOtherError
 	parentErr := ctx.Err()
 	if err == nil {
@@ -68,5 +75,5 @@ func recordAttempt(ctx context.Context, err error) {
 	} else if failure, ok := errors.AsType[*attemptError](err); ok {
 		outcome = failure.outcome
 	}
-	attempts.WithLabelValues(outcome).Inc()
+	attempts.WithLabelValues(string(operation), outcome).Inc()
 }

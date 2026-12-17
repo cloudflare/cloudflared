@@ -51,18 +51,18 @@ func (m *MockDNSResolver) EXPECT() *MockDNSResolverMockRecorder {
 }
 
 // Resolve mocks base method.
-func (m *MockDNSResolver) Resolve(region string) ([][]*allregions.EdgeAddr, error) {
+func (m *MockDNSResolver) Resolve(ctx context.Context, region string) ([][]*allregions.EdgeAddr, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Resolve", region)
+	ret := m.ctrl.Call(m, "Resolve", ctx, region)
 	ret0, _ := ret[0].([][]*allregions.EdgeAddr)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Resolve indicates an expected call of Resolve.
-func (mr *MockDNSResolverMockRecorder) Resolve(region any) *MockDNSResolverResolveCall {
+func (mr *MockDNSResolverMockRecorder) Resolve(ctx, region any) *MockDNSResolverResolveCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolve", reflect.TypeOf((*MockDNSResolver)(nil).Resolve), region)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolve", reflect.TypeOf((*MockDNSResolver)(nil).Resolve), ctx, region)
 	return &MockDNSResolverResolveCall{Call: call}
 }
 
@@ -78,13 +78,13 @@ func (c *MockDNSResolverResolveCall) Return(arg0 [][]*allregions.EdgeAddr, arg1 
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockDNSResolverResolveCall) Do(f func(string) ([][]*allregions.EdgeAddr, error)) *MockDNSResolverResolveCall {
+func (c *MockDNSResolverResolveCall) Do(f func(context.Context, string) ([][]*allregions.EdgeAddr, error)) *MockDNSResolverResolveCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockDNSResolverResolveCall) DoAndReturn(f func(string) ([][]*allregions.EdgeAddr, error)) *MockDNSResolverResolveCall {
+func (c *MockDNSResolverResolveCall) DoAndReturn(f func(context.Context, string) ([][]*allregions.EdgeAddr, error)) *MockDNSResolverResolveCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

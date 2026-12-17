@@ -1,5 +1,5 @@
 # use a builder image for building cloudflare
-FROM golang:1.27.4 AS builder
+FROM golang:1.27.5 AS builder
 ARG GOPROXY=https://athens.cfdata.org|https://proxy.golang.org|direct
 ENV GO111MODULE=on \
   CGO_ENABLED=0 \
@@ -7,6 +7,17 @@ ENV GO111MODULE=on \
   # the CONTAINER_BUILD envvar is used set github.com/cloudflare/cloudflared/metrics.Runtime=virtual
   # which changes how cloudflared binds the metrics server
   CONTAINER_BUILD=1
+
+# Patch Go 1.27.5 crypto/tls to stop sending signature_algorithms_cert, fixing
+# TLS 1.3 handshakes with ML-DSA-only origins. Pin GOTOOLCHAIN=local so Makefile
+# uses this Go. Remove once Go includes the fix.
+# Refs: https://github.com/cloudflare/cloudflared/issues/1827
+#       https://github.com/golang/go/issues/81199
+ENV GOTOOLCHAIN=local
+COPY .ci/patches/go-1.27.5-tls-no-sig-algs-cert.patch /tmp/
+RUN cd "$(go env GOROOT)" \
+  && git apply /tmp/go-1.27.5-tls-no-sig-algs-cert.patch \
+  && rm /tmp/go-1.27.5-tls-no-sig-algs-cert.patch
 
 WORKDIR /go/src/github.com/cloudflare/cloudflared/
 
@@ -20,7 +31,7 @@ COPY . .
 RUN GOOS=linux GOARCH=arm64 make cloudflared
 
 # use a distroless base image with glibc
-FROM gcr.io/distroless/base-debian13:nonroot-arm64@sha256:077a22a9b624d660110098e55c04433352f030f52e65abb0b19d284a55310373
+FROM gcr.io/distroless/base-debian13:nonroot-arm64@sha256:1dc675ba0ede83bcdeea2ad8eb8e715a8762d8d0c4d8682a17a78fa9b7e89434
 
 LABEL org.opencontainers.image.source="https://github.com/cloudflare/cloudflared"
 

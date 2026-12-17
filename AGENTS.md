@@ -86,10 +86,10 @@ Notes on linting:
   with the standard library's `crypto` package. Do NOT duplicate TLS curve
   or cipher selection logic in other packages.
 - `tlsconfig/`: Builds the base `*tls.Config` used for edge connections
-  (`CreateTunnelConfig`) and loads origin/CA pools. Curve selection is
-  intentionally NOT set here; it is applied per-connection from the
-  `crypto/` package so the same config can be cloned and reused across
-  protocols.
+  (`CreateTunnelConfig`, which enforces `MinVersion: tls.VersionTLS13`) and
+  loads origin/CA pools. Curve selection is intentionally NOT set here; it is
+  applied per-connection from the `crypto/` package so the same config can be
+  cloned and reused across protocols.
 - `features/`: Runtime feature flags including `PostQuantumMode`
   (`PostQuantumPrefer` = default, `PostQuantumStrict` = `--post-quantum`).
 
@@ -203,6 +203,10 @@ type TunnelProperties struct {
 
 ### TLS & Post-Quantum key exchange
 
+- All edge TLS configurations (QUIC, HTTP/2, and edge connectivity pre-check
+  probes) enforce `MinVersion: tls.VersionTLS13` by default via
+  `tlsconfig.CreateTunnelConfig`, regardless of `PostQuantumMode`. Origin TLS
+  configurations remain unchanged.
 - Per-connection TLS configuration for edge connections is built via
   `cfdcrypto.TLSConfigWithCurvePreferences(tlsConfig, pqMode)`. It clones
   the provided `*tls.Config` and sets `CurvePreferences` based on `pqMode`,
@@ -211,8 +215,8 @@ type TunnelProperties struct {
   exported `TLSConfigWithCurvePreferences` is the only supported entry
   point.
 - Two PQ modes are supported and apply identically to QUIC and HTTP/2:
-  - `PostQuantumPrefer` (default): `[X25519MLKEM768, P256Kyber768Draft00, CurveP256]`
-  - `PostQuantumStrict` (`--post-quantum`): `[X25519MLKEM768, P256Kyber768Draft00]`
+  - `PostQuantumPrefer` (default): `[X25519MLKEM768, CurveP256]`
+  - `PostQuantumStrict` (`--post-quantum`): `[X25519MLKEM768]`
 - FIPS and non-FIPS builds use the same curve list. Do NOT reintroduce a
   `fipsEnabled` branch in curve-selection code; if the two modes ever
   diverge, express the divergence inside `crypto/` so call sites remain
@@ -233,10 +237,13 @@ type TunnelProperties struct {
 
 ### Tunnel bootstrap
 
-- When `support_tunnel_bootstrap` is enabled, named tunnels wait for valid QUIC
-  and HTTP/2 SNIs from the Tunnel Bootstrap Worker (`POST /v1/bootstrap`) before
-  the first edge connection. The Worker is authoritative: requests retry until
-  validation succeeds or shutdown cancels the fetch. Quick Tunnels skip bootstrap.
+- When `support_tunnel_bootstrap` is enabled, named and Quick Tunnels wait for
+  valid QUIC and HTTP/2 SNIs from the Tunnel Bootstrap Worker (`POST /v1/bootstrap`)
+  before the first edge connection. The Worker is authoritative: requests retry
+  until validation succeeds or shutdown cancels the fetch.
+- Enabling `--post-quantum` always enables `support_tunnel_bootstrap` regardless
+  of the `cfd-features.argotunnel.com` TXT rollout, DNS lookup failures, or
+  local `--features` settings.
 - Ordinary reconnects reuse the bootstrapped SNIs. An account region change
   drains the connection group before refreshing only the QUIC SNI; the HTTP/2
   SNI is kept until the full region-change refresh is implemented (TUN-11529).

@@ -10,6 +10,7 @@ type Event struct {
 	Protocol    Protocol
 	URL         string
 	EdgeAddress net.IP
+	TLSInfo     TLSInfo
 }
 
 // Status is the status of a connection.

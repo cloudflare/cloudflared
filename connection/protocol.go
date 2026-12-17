@@ -73,19 +73,11 @@ func (p Protocol) TLSSettings() *TLSSettings {
 
 // ProbeTLSSettings returns TLS settings for pre-flight connectivity checks.
 func (p Protocol) ProbeTLSSettings() *TLSSettings {
-	switch p {
-	case HTTP2:
-		return &TLSSettings{
-			ServerName: probeTLSServerName,
-		}
-	case QUIC:
-		return &TLSSettings{
-			ServerName: probeTLSServerName,
-			NextProtos: []string{quicProtos},
-		}
-	default:
-		return nil
+	settings := p.TLSSettings()
+	if settings != nil {
+		settings.ServerName = probeTLSServerName
 	}
+	return settings
 }
 
 type TLSSettings struct {

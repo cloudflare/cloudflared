@@ -318,7 +318,7 @@ type fakeControlStream struct {
 	complete   bool
 }
 
-func (f fakeControlStream) ServeControlStream(ctx context.Context, rw io.ReadWriteCloser, connOptions *pogs.ConnectionOptions, tunnelConfigGetter TunnelConfigJSONGetter) error {
+func (f fakeControlStream) ServeControlStream(ctx context.Context, rw io.ReadWriteCloser, connOptions *pogs.ConnectionOptions, tunnelConfigGetter TunnelConfigJSONGetter, _ TLSInfo) error {
 	if f.serveError != nil {
 		return f.serveError
 	}
@@ -361,7 +361,7 @@ func TestControlStreamClassifiesDuplicateRegistration(t *testing.T) {
 		QUIC,
 	)
 
-	err := controlStream.ServeControlStream(t.Context(), &mockReaderNoopWriter{}, &pogs.ConnectionOptions{}, nil)
+	err := controlStream.ServeControlStream(t.Context(), &mockReaderNoopWriter{}, &pogs.ConnectionOptions{}, nil, TLSInfo{})
 	require.ErrorIs(t, err, ErrDuplicateConnection)
 }
 

@@ -3,7 +3,6 @@ package tunnel
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"github.com/urfave/cli/v2"
 	"github.com/urfave/cli/v2/altsrc"
 
+	"github.com/cloudflare/cloudflared/bootstrap"
 	"github.com/cloudflare/cloudflared/cfapi"
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
 	cfdflags "github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
@@ -35,7 +35,6 @@ import (
 	"github.com/cloudflare/cloudflared/management"
 	"github.com/cloudflare/cloudflared/metrics"
 	"github.com/cloudflare/cloudflared/orchestration"
-	"github.com/cloudflare/cloudflared/prechecks"
 	"github.com/cloudflare/cloudflared/signal"
 	"github.com/cloudflare/cloudflared/supervisor"
 	"github.com/cloudflare/cloudflared/tlsconfig"
@@ -124,6 +123,8 @@ var (
 		"id",
 		cfdflags.LBPool,
 		cfdflags.ApiURL,
+		cfdflags.TunnelAPIURL,
+		cfdflags.FedTunnelAPIURL,
 		cfdflags.MetricsUpdateFreq,
 		cfdflags.Tag,
 		"heartbeat-interval",
@@ -419,16 +420,6 @@ func StartServer(
 	connectorID := tunnelConfig.ClientConfig.ConnectorID
 	precheckReports := diagnostic.NewPrecheckReportStore()
 
-	// Run connectivity pre-checks for cloudflared. This runs in a separate
-	// goroutine, as we want to keep initializing cloudflared while prechecks
-	// are running. Prechecks are controlled via DNS flag for remote kill-switch capability.
-	if !tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().SkipPrechecks && !c.Bool(cfdflags.NoPrechecks) {
-		go func() {
-			report := runPrechecks(c, log, tunnelConfig)
-			precheckReports.Set(report)
-		}()
-	}
-
 	// Disable ICMP packet routing for quick tunnels
 	if namedTunnel.IsQuickTunnel() {
 		tunnelConfig.ICMPRouterServer = nil
@@ -514,50 +505,13 @@ func StartServer(
 		errC <- metrics.ServeMetrics(metricsListener, ctx, metricsConfig, log)
 	}()
 
-	wg.Add(1)
-	go func() {
-		defer func() {
-			wg.Done()
-			log.Info().Msg("Tunnel server stopped")
-		}()
-		errC <- supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, connectedSignal, graceShutdownC)
-	}()
+	wg.Go(func() {
+		defer func() { log.Info().Msg("Tunnel server stopped") }()
+		startPrechecks := scheduleStartupPrechecks(ctx, &wg, tunnelConfig, c.String(cfdflags.Protocol), log, precheckReports)
+		errC <- supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, connectedSignal, graceShutdownC, startPrechecks)
+	})
 
-	gracePeriod, err := gracePeriod(c)
-	if err != nil {
-		return err
-	}
-	return waitToShutdown(&wg, cancel, errC, graceShutdownC, gracePeriod, log)
-}
-
-// runPrechecks executes connectivity pre-checks and logs the results.
-// Pre-checks are diagnostic only and do not gate tunnel startup.
-func runPrechecks(c *cli.Context, log *zerolog.Logger, tunnelConfig *supervisor.TunnelConfig) prechecks.Report {
-	cfg := prechecks.Config{
-		Region:           tunnelConfig.Region,
-		IPVersion:        tunnelConfig.EdgeIPVersion,
-		EdgeBindAddr:     tunnelConfig.EdgeBindAddr,
-		QUICConfig:       tunnelConfig.QUICConfigOptions(),
-		EdgeAddrs:        tunnelConfig.EdgeAddrs,
-		ProtocolOverride: c.String(cfdflags.Protocol),
-	}
-
-	dialers := prechecks.RunDialers{
-		DNSResolver:      &prechecks.EdgeDNSResolver{Log: log},
-		TCPDialer:        &prechecks.EdgeTCPDialer{},
-		QUICDialer:       &prechecks.EdgeQUICDialer{},
-		ManagementDialer: &prechecks.NetManagementDialer{Dialer: net.Dialer{}},
-	}
-
-	pqMode := tunnelConfig.ClientConfig.ConnectionFeaturesSnapshot().PostQuantum
-	report := prechecks.Run(c.Context, c.String(cfdflags.CACert), cfg, pqMode, log, dialers)
-
-	// Output the human-readable table
-	cliutil.LogTable(log, report.String(), "CONNECTIVITY PRE-CHECKS")
-
-	// Also log structured results for log aggregation
-	report.LogEvent(log)
-	return report
+	return waitToShutdown(&wg, cancel, errC, graceShutdownC, tunnelConfig.GracePeriod, log)
 }
 
 func waitToShutdown(wg *sync.WaitGroup,
@@ -658,6 +612,7 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
 	flags = append(flags, proxydns.ConfigureProxyDNSFlags(shouldHide)...) // removed feature, only kept to not break any script that might be setting these flags
 	flags = append(flags, []cli.Flag{
 		credentialsFileFlag,
+		featuresFlag,
 		altsrc.NewBoolFlag(&cli.BoolFlag{
 			Name:   cfdflags.IsAutoUpdated,
 			Usage:  "Signal the new process that Cloudflare Tunnel connector has been autoupdated",
@@ -771,9 +726,13 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
 		}),
 		// Note TUN-3758 , we use Int because UInt is not supported with altsrc
 		altsrc.NewIntFlag(&cli.IntFlag{
-			Name:    cfdflags.Retries,
-			Value:   5,
-			Usage:   "Maximum number of retries for connection/protocol errors.",
+			Name:  cfdflags.Retries,
+			Value: 5,
+			Usage: fmt.Sprintf(
+				"Maximum number of retries for connection/protocol errors. "+
+					"Tunnel bootstrap uses this value up to %d (maximum backoff %s) and retries until it succeeds or is canceled.",
+				maxBootstrapBackoffExponent, maxBootstrapBackoffDelay,
+			),
 			EnvVars: []string{"TUNNEL_RETRIES"},
 			Hidden:  shouldHide,
 		}),
@@ -879,12 +838,7 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
 			EnvVars: []string{"TUNNEL_MAX_FETCH_SIZE"},
 			Hidden:  true,
 		}),
-		altsrc.NewBoolFlag(&cli.BoolFlag{
-			Name:    cfdflags.PostQuantum,
-			Usage:   "When given creates an experimental post-quantum secure tunnel",
-			Aliases: []string{"pq"},
-			EnvVars: []string{"TUNNEL_POST_QUANTUM"},
-		}),
+		newPostQuantumFlag(shouldHide),
 		altsrc.NewBoolFlag(&cli.BoolFlag{
 			Name:    "management-diagnostics",
 			Usage:   "Enables the in-depth diagnostic routes to be made available over the management service (/debug/pprof, /metrics, etc.)",
@@ -959,6 +913,20 @@ and virtualized host network stacks from each other`,
 func configureProxyFlags(shouldHide bool) []cli.Flag {
 	//nolint: prealloc
 	flags := []cli.Flag{
+		altsrc.NewStringFlag(&cli.StringFlag{
+			Name:    cfdflags.TunnelAPIURL,
+			Usage:   "Base URL for global tunnel bootstrap.",
+			Value:   bootstrap.GlobalBaseURL,
+			EnvVars: []string{"TUNNEL_API_BASE_URL"},
+			Hidden:  true,
+		}),
+		altsrc.NewStringFlag(&cli.StringFlag{
+			Name:    cfdflags.FedTunnelAPIURL,
+			Usage:   "Base URL for FedRAMP tunnel bootstrap.",
+			Value:   bootstrap.FedBaseURL,
+			EnvVars: []string{"TUNNEL_FED_API_BASE_URL"},
+			Hidden:  true,
+		}),
 		altsrc.NewStringFlag(&cli.StringFlag{
 			Name:    "url",
 			Value:   "http://localhost:8080",

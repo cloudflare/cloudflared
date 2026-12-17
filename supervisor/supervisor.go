@@ -2,8 +2,11 @@ package supervisor
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -51,9 +54,22 @@ type Supervisor struct {
 	gracefulShutdownC <-chan struct{}
 }
 
+// bootstrapFetcher provides the Worker data needed at startup and after region changes.
 type bootstrapFetcher interface {
 	FetchMetadata(context.Context, connection.Credentials, *client.Config, ...connection.Protocol) (*bootstrap.Response, error)
+	FetchRootCAs(context.Context) ([]*x509.Certificate, error)
 }
+
+// StartupBootstrapResult contains a snapshot of the effective edge TLS configs
+// and the optional probe SNI. The configs must be treated as read-only.
+type StartupBootstrapResult struct {
+	ProbeServerName string
+	EdgeTLSConfigs  map[connection.Protocol]*tls.Config
+}
+
+// StartPrechecksFunc launches startup connectivity pre-checks after successful
+// bootstrap and before the first edge connection. It must not block.
+type StartPrechecksFunc func(StartupBootstrapResult)
 
 var errEarlyShutdown = errors.New("shutdown started")
 
@@ -62,6 +78,7 @@ type tunnelError struct {
 	err   error
 }
 
+// NewSupervisor creates a supervisor for the configured tunnel and edge addresses.
 func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrator, gracefulShutdownC <-chan struct{}) (*Supervisor, error) {
 	isStaticEdge := len(config.EdgeAddrs) > 0
 
@@ -86,6 +103,11 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 	tracker := tunnelstate.NewConnTracker(config.Log)
 	log := NewConnAwareLogger(config.Log, tracker, config.Observer)
 
+	bootstrapClient, err := bootstrap.NewClientWithBaseURL(config.TunnelAPIURL, config.BootstrapBackoffRetries, log.Logger())
+	if err != nil {
+		return nil, fmt.Errorf("configure tunnel bootstrap: %w", err)
+	}
+
 	edgeAddrHandler := NewIPAddrFallback(config.MaxEdgeAddrRetries)
 	edgeBindAddr := config.EdgeBindAddr
 
@@ -106,17 +128,12 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 		connAwareLogger:   log,
 	}
 
-	var credentialEndpoint string
-	if config.NamedTunnel != nil {
-		credentialEndpoint = config.NamedTunnel.Credentials.Endpoint
-	}
-
 	return &Supervisor{
 		config:                  config,
 		orchestrator:            orchestrator,
 		edgeIPs:                 edgeIPs,
 		edgeTunnelServer:        &edgeTunnelServer,
-		bootstrapClient:         bootstrap.NewClient(credentialEndpoint, config.Retries, log.Logger()),
+		bootstrapClient:         bootstrapClient,
 		tunnelErrors:            make(chan tunnelError),
 		tunnelsConnecting:       map[int]chan struct{}{},
 		tunnelsProtocolFallback: map[int]*protocolFallback{},
@@ -125,10 +142,26 @@ func NewSupervisor(config *TunnelConfig, orchestrator *orchestration.Orchestrato
 	}, nil
 }
 
+// Run loads edge trust and manages tunnel connections until shutdown.
 func (s *Supervisor) Run(
 	ctx context.Context,
 	connectedSignal *signal.Signal,
 ) error {
+	return s.run(ctx, connectedSignal, nil)
+}
+
+func (s *Supervisor) run(ctx context.Context, connectedSignal *signal.Signal, startPrechecks StartPrechecksFunc) error {
+	result, err := s.bootstrapAtStartup(ctx)
+	if err != nil {
+		if errors.Is(err, errEarlyShutdown) {
+			return nil
+		}
+		return err
+	}
+	if result != nil && startPrechecks != nil {
+		startPrechecks(*result)
+	}
+
 	if s.config.ICMPRouterServer != nil {
 		go func() {
 			if err := s.config.ICMPRouterServer.Serve(ctx); err != nil && ctx.Err() == nil {
@@ -140,20 +173,28 @@ func (s *Supervisor) Run(
 	// Setup DNS Resolver refresh
 	go s.config.OriginDNSService.StartRefreshLoop(ctx)
 
-	// Read the opt-in once, before starting any edge connection. The Worker
-	// authenticates named tunnel credentials; quick tunnels do not bootstrap.
-	if s.config.NamedTunnel != nil && !s.config.NamedTunnel.IsQuickTunnel() && s.config.connectionFeatures().SupportsTunnelBootstrap() {
-		// The Worker is authoritative for both SNIs, so wait for a valid
-		// response or shutdown before attempting either protocol.
-		if err := s.refreshBootstrap(ctx, connection.ProtocolList...); err != nil {
-			if errors.Is(err, errEarlyShutdown) {
-				return nil
-			}
-			return fmt.Errorf("fetch startup bootstrap metadata: %w", err)
+	return s.runWithRegionChanges(ctx, connectedSignal)
+}
+
+// bootstrapAtStartup loads edge trust and both SNIs before any edge connection.
+func (s *Supervisor) bootstrapAtStartup(ctx context.Context) (*StartupBootstrapResult, error) {
+	if !s.config.ShouldBootstrap() {
+		return nil, nil
+	}
+	if !s.config.EdgeCAOverride {
+		if err := s.loadEdgeRootCAs(ctx); err != nil {
+			return nil, err
 		}
 	}
-
-	return s.runWithRegionChanges(ctx, connectedSignal)
+	// The Worker is authoritative for both SNIs, so wait for a valid response.
+	metadata, err := s.refreshBootstrap(ctx, connection.ProtocolList...)
+	if err != nil {
+		return nil, fmt.Errorf("fetch startup bootstrap metadata: %w", err)
+	}
+	return &StartupBootstrapResult{
+		ProbeServerName: metadata.SNI[bootstrap.ProbeSNIKey],
+		EdgeTLSConfigs:  maps.Clone(s.config.EdgeTLSConfigs),
+	}, nil
 }
 
 // runWithRegionChanges runs the tunnel connections until shutdown. On an account
@@ -183,7 +224,7 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 
 		// Region-change refresh only applies to QUIC. Preserve the HTTP/2
 		// SNI from startup until the full refresh is implemented (TUN-11529).
-		if err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
+		if _, err := s.refreshBootstrap(ctx, regionalizedProtocols...); err != nil {
 			if errors.Is(err, errEarlyShutdown) || ctx.Err() != nil {
 				return nil
 			}
@@ -208,28 +249,16 @@ func (s *Supervisor) runWithRegionChanges(ctx context.Context, connectedSignal *
 
 // refreshBootstrap replaces TLS configs before the first connection group or
 // after the previous group has drained. Reconnects reuse those configs.
-func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) error {
-	ctx, cancel := context.WithCancel(ctx)
-	shutdownDone := make(chan struct{})
-	defer func() {
-		cancel()
-		<-shutdownDone
-	}()
-	go func() {
-		defer close(shutdownDone)
-		select {
-		case <-s.gracefulShutdownC:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connection.Protocol) (*bootstrap.Response, error) {
+	ctx, cancel := s.bootstrapContext(ctx)
+	defer cancel()
 
 	result, err := s.bootstrapClient.FetchMetadata(ctx, s.config.NamedTunnel.Credentials, s.config.ClientConfig, protocols...)
 	if ctx.Err() != nil {
-		return errEarlyShutdown
+		return nil, errEarlyShutdown
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, protocol := range protocols {
 		config, ok := s.config.EdgeTLSConfigs[protocol]
@@ -242,7 +271,64 @@ func (s *Supervisor) refreshBootstrap(ctx context.Context, protocols ...connecti
 		clone.ServerName = serverName
 		s.config.EdgeTLSConfigs[protocol] = clone
 	}
+	return result, nil
+}
+
+// loadEdgeRootCAs runs once before the HA group starts. The bundle is shared
+// across accounts in the realm, so region-change SNI refreshes retain it.
+func (s *Supervisor) loadEdgeRootCAs(ctx context.Context) error {
+	config := s.config
+
+	ctx, cancel := s.bootstrapContext(ctx)
+	defer cancel()
+	certs, err := s.bootstrapClient.FetchRootCAs(ctx)
+	if ctx.Err() != nil {
+		return errEarlyShutdown
+	}
+	if err != nil {
+		return err
+	}
+
+	configs := make(map[connection.Protocol]*tls.Config, len(config.EdgeTLSConfigs))
+	for protocol, base := range config.EdgeTLSConfigs {
+		roots := base.RootCAs
+		if roots == nil {
+			roots, err = x509.SystemCertPool()
+			if err != nil {
+				return fmt.Errorf("load system roots for %s: %w", protocol, err)
+			}
+		} else {
+			roots = roots.Clone()
+		}
+		for _, cert := range certs {
+			roots.AddCert(cert)
+		}
+		// A base config can be shared across protocols. Replace its pool on a copy.
+		cloned := base.Clone()
+		cloned.RootCAs = roots
+		configs[protocol] = cloned
+	}
+	config.EdgeTLSConfigs = configs
 	return nil
+}
+
+// bootstrapContext cancels bootstrap requests on graceful shutdown as well as
+// when the caller's context ends.
+func (s *Supervisor) bootstrapContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-s.gracefulShutdownC:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		<-done
+	}
 }
 
 // runConnections owns one HA connection group. Every exit cancels and drains

@@ -1,6 +1,6 @@
 # use the internal builder image for building cloudflared
 ARG CLOUDFLARE_DOCKER_REGISTRY_HOST
-FROM ${CLOUDFLARE_DOCKER_REGISTRY_HOST:-registry.cfdata.org}/stash/plat/dockerfiles/debian-trixie-golang/master:1.27.4-3@sha256:b46c4612f328a2cb6bc727343d0b0108cc3af30a3b2767d0612c4321f97fa153 AS builder
+FROM ${CLOUDFLARE_DOCKER_REGISTRY_HOST:-registry.cfdata.org}/stash/plat/dockerfiles/debian-trixie-golang/master:1.27.5-2@sha256:1fc8949485db01dca6f53853dc201f0c63a815b111237ee0ea152a74e0910ae6 AS builder
 ARG GOPROXY=https://athens.cfdata.org|https://proxy.golang.org|direct
 ENV GO111MODULE=on \
   CGO_ENABLED=0 \
@@ -21,7 +21,7 @@ COPY . .
 RUN FIPS=true GOOS=linux GOARCH=arm64 make cloudflared
 
 # use a distroless base image with glibc
-FROM gcr.io/distroless/base-debian13:nonroot-arm64@sha256:077a22a9b624d660110098e55c04433352f030f52e65abb0b19d284a55310373
+FROM gcr.io/distroless/base-debian13:nonroot-arm64@sha256:1dc675ba0ede83bcdeea2ad8eb8e715a8762d8d0c4d8682a17a78fa9b7e89434
 
 LABEL org.opencontainers.image.source="https://github.com/cloudflare/cloudflared"
 

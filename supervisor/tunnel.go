@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/quic-go/quic-go"
 	"github.com/rs/zerolog"
 
@@ -58,6 +57,12 @@ type TunnelConfig struct {
 	MaxEdgeAddrRetries uint8
 	RunFromTerminal    bool
 
+	// BootstrapBackoffRetries caps delay growth without limiting the number of bootstrap attempts.
+	BootstrapBackoffRetries uint
+
+	// TunnelAPIURL is the resolved base URL for tunnel bootstrap.
+	TunnelAPIURL string
+
 	NeedPQ bool
 
 	// NoPrechecks disables connectivity pre-checks at startup.
@@ -66,6 +71,7 @@ type TunnelConfig struct {
 	NamedTunnel         *connection.TunnelProperties
 	ProtocolSelector    connection.ProtocolSelector
 	EdgeTLSConfigs      map[connection.Protocol]*tls.Config
+	EdgeCAOverride      bool // Use only the roots explicitly supplied via --cacert.
 	ICMPRouterServer    ingress.ICMPRouterServer
 	OriginDNSService    *origins.DNSResolverService
 	OriginDialerService *ingress.OriginDialerService
@@ -89,6 +95,11 @@ func (c *TunnelConfig) connectionFeatures() features.FeatureSnapshot {
 	return c.ClientConfig.ConnectionFeaturesSnapshot()
 }
 
+// ShouldBootstrap reports whether this tunnel uses the Worker for startup TLS settings.
+func (c *TunnelConfig) ShouldBootstrap() bool {
+	return c.NamedTunnel != nil && c.connectionFeatures().SupportsTunnelBootstrap()
+}
+
 // QUICConfigOptions returns the edge transport settings shared with prechecks.
 func (c *TunnelConfig) QUICConfigOptions() connection.QUICConfigOptions {
 	return connection.QUICConfigOptions{
@@ -98,18 +109,20 @@ func (c *TunnelConfig) QUICConfigOptions() connection.QUICConfigOptions {
 	}
 }
 
+// StartTunnelDaemon starts the tunnel with an optional launcher for bootstrapped pre-checks.
 func StartTunnelDaemon(
 	ctx context.Context,
 	config *TunnelConfig,
 	orchestrator *orchestration.Orchestrator,
 	connectedSignal *signal.Signal,
 	graceShutdownC <-chan struct{},
+	startPrechecks StartPrechecksFunc,
 ) error {
 	s, err := NewSupervisor(config, orchestrator, graceShutdownC)
 	if err != nil {
 		return err
 	}
-	return s.Run(ctx, connectedSignal)
+	return s.run(ctx, connectedSignal, startPrechecks)
 }
 
 type ConnectivityError struct {
@@ -617,8 +630,6 @@ func (e *EdgeTunnelServer) serveQUIC(
 			return err, true
 		}
 		connLogger.ConnAwareLogger().Err(err).Msgf("Failed to dial a quic connection")
-
-		e.reportErrorToSentry(err, connOptions.FeatureSnapshot.PostQuantum)
 		return err, true
 	}
 
@@ -685,25 +696,6 @@ func mapQUICCloseError(err error) error {
 		return connection.ErrRegionChanged
 	default:
 		return err
-	}
-}
-
-// The reportErrorToSentry is an helper function that handles
-// verifies if an error should be reported to Sentry.
-func (e *EdgeTunnelServer) reportErrorToSentry(err error, pqMode features.PostQuantumMode) {
-	dialErr, ok := err.(*connection.EdgeQuicDialError)
-	if ok {
-		// The TransportError provides an Unwrap function however
-		// the err MAY not always be set
-		transportErr, ok := dialErr.Cause.(*quic.TransportError)
-		if ok &&
-			transportErr.ErrorCode.IsCryptoError() &&
-			pqMode == features.PostQuantumStrict {
-			// Only report to Sentry when using strict PQ and the error
-			// is a Crypto error reported by
-			// an EdgeQuicDialError
-			sentry.CaptureException(err)
-		}
 	}
 }
 

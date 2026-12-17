@@ -22,11 +22,13 @@ import (
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
 	"github.com/cloudflare/cloudflared/config"
 	"github.com/cloudflare/cloudflared/connection"
+	"github.com/cloudflare/cloudflared/credentials"
 	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/features"
 	"github.com/cloudflare/cloudflared/ingress"
 	"github.com/cloudflare/cloudflared/ingress/origins"
 	"github.com/cloudflare/cloudflared/orchestration"
+	"github.com/cloudflare/cloudflared/retry"
 	"github.com/cloudflare/cloudflared/supervisor"
 	"github.com/cloudflare/cloudflared/tlsconfig"
 	"github.com/cloudflare/cloudflared/tunnelrpc/pogs"
@@ -35,6 +37,10 @@ import (
 const (
 	secretValue       = "*****"
 	icmpFunnelTimeout = time.Second * 10
+
+	// maxBootstrapBackoffExponent caps the backoff delay.
+	maxBootstrapBackoffExponent = 5
+	maxBootstrapBackoffDelay    = retry.DefaultBaseTime << maxBootstrapBackoffExponent
 )
 
 var (
@@ -156,12 +162,13 @@ func prepareTunnelConfig(
 	log.Info().Msgf("Initial protocol %s", protocolSelector.Current())
 
 	edgeTLSConfigs := make(map[connection.Protocol]*tls.Config, len(connection.ProtocolList))
+	caCert := c.String(flags.CACert)
 	for _, p := range connection.ProtocolList {
 		tlsSettings := p.TLSSettings()
 		if tlsSettings == nil {
 			return nil, nil, fmt.Errorf("%s has unknown TLS settings", p)
 		}
-		edgeTLSConfig, err := tlsconfig.CreateTunnelConfig(c.String(flags.CACert), tlsSettings.ServerName)
+		edgeTLSConfig, err := tlsconfig.CreateTunnelConfig(caCert, tlsSettings.ServerName)
 		if err != nil {
 			return nil, nil, errors.Wrap(err, "unable to create TLS config to connect with edge")
 		}
@@ -206,6 +213,11 @@ func prepareTunnelConfig(
 		resolvedRegion = endpoint
 	}
 
+	tunnelAPIURL := c.String(flags.TunnelAPIURL)
+	if endpoint == credentials.FedEndpoint {
+		tunnelAPIURL = c.String(flags.FedTunnelAPIURL)
+	}
+
 	warpRoutingConfig := ingress.NewWarpRoutingConfig(&cfg.WarpRouting)
 
 	// Setup origin dialer service and virtual services
@@ -227,6 +239,9 @@ func prepareTunnelConfig(
 	}
 	originDialerService.AddReservedService(dnsService, []netip.AddrPort{origins.VirtualDNSServiceAddr})
 
+	// Note TUN-3758: we use Int because UInt is not supported with altsrc.
+	retries := uint(c.Int(flags.Retries)) // nolint: gosec
+	backoffRetries := min(retries, maxBootstrapBackoffExponent)
 	tunnelConfig := &supervisor.TunnelConfig{
 		ClientConfig:    clientConfig,
 		GracePeriod:     gracePeriod,
@@ -241,12 +256,15 @@ func prepareTunnelConfig(
 		Log:             log,
 		Observer:        observer,
 		ReportedVersion: info.Version(),
-		// Note TUN-3758 , we use Int because UInt is not supported with altsrc
-		Retries:                             uint(c.Int(flags.Retries)), // nolint: gosec
+
+		Retries:                             retries,
+		BootstrapBackoffRetries:             backoffRetries,
+		TunnelAPIURL:                        tunnelAPIURL,
 		RunFromTerminal:                     isRunningFromTerminal(),
 		NamedTunnel:                         namedTunnel,
 		ProtocolSelector:                    protocolSelector,
 		EdgeTLSConfigs:                      edgeTLSConfigs,
+		EdgeCAOverride:                      caCert != "",
 		MaxEdgeAddrRetries:                  uint8(c.Int(flags.MaxEdgeAddrRetries)), // nolint: gosec
 		RPCTimeout:                          c.Duration(flags.RpcTimeout),
 		WriteStreamTimeout:                  c.Duration(flags.WriteStreamTimeout),

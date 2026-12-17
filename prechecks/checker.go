@@ -74,15 +74,15 @@ func Run(ctx context.Context, caCert string, cfg Config, pqMode features.PostQua
 
 	// Build TLS configs once per protocol, applying the same curve preferences
 	// (including post-quantum curves) used by production tunnel connections.
-	quicTLSConfig, quicTLSErr := probeTLSConfig(caCert, connection.QUIC, pqMode)
-	http2TLSConfig, http2TLSErr := probeTLSConfig(caCert, connection.HTTP2, pqMode)
+	quicTLSConfig, quicTLSErr := cfg.probeTLSConfig(caCert, connection.QUIC, pqMode)
+	http2TLSConfig, http2TLSErr := cfg.probeTLSConfig(caCert, connection.HTTP2, pqMode)
 
 	// 1) Resolve edge addresses. Each ResolvedTarget bundles its addr group
 	//    with the DNS CheckResult that labels it, keeping the two in sync.
 	var resolvedTargets []ResolvedTarget
 	if len(cfg.EdgeAddrs) > 0 {
 		// Static path: explicit --edge addresses, one ResolvedTarget per addr.
-		resolvedTargets = resolveStaticEdge(cfg.EdgeAddrs, log)
+		resolvedTargets = resolveStaticEdge(ctx, cfg.EdgeAddrs, log)
 	} else {
 		// Normal path: SRV-based discovery; DNS rows carry Pass or Fail status.
 		resolvedTargets = runDNSProbe(ctx, runDialers.DNSResolver, cfg.Region)
@@ -154,6 +154,14 @@ func Run(ctx context.Context, caCert string, cfg Config, pqMode features.PostQua
 
 		results.QUIC = <-quicCh
 		results.HTTP2 = <-http2Ch
+	}
+
+	// Keep the cancellation reason for targets whose resolution was skipped.
+	for i, dns := range dnsResults {
+		if dns.ProbeStatus == Skip {
+			results.QUIC[i] = skipResult(ProbeTypeQUIC, componentUDPConnectivity, dns.Target, dns.Details)
+			results.HTTP2[i] = skipResult(ProbeTypeHTTP2, componentTCPConnectivity, dns.Target, dns.Details)
+		}
 	}
 
 	results.ManagementAPI = <-mgmtCh
