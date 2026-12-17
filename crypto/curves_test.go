@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -109,6 +108,10 @@ func runClientServerHandshake(t *testing.T, curves []tls.CurveID) []tls.CurveID 
 // X25519MLKEM768 server-side.
 func TestSupportedCurvesNegotiation(t *testing.T) {
 	t.Parallel()
+	// P256Kyber768Draft00 is added by Cloudflare's internal Go toolchain and is
+	// not present in upstream Go. Check whether the active toolchain advertises
+	// it by default instead of assuming Linux always uses Cloudflare's Go.
+	supportsP256Kyber := slices.Contains(runClientServerHandshake(t, nil), P256Kyber768Draft00)
 	for _, tcase := range []features.PostQuantumMode{features.PostQuantumPrefer} {
 		curves, err := getCurvePreferences(tcase)
 		require.NoError(t, err)
@@ -116,8 +119,7 @@ func TestSupportedCurvesNegotiation(t *testing.T) {
 		require.True(t, slices.Contains(advertisedCurves, tls.CurveP256))
 		require.True(t, slices.Contains(advertisedCurves, tls.X25519MLKEM768))
 		expectedLength := 2
-		if runtime.GOOS == "linux" {
-			// P256Kyber768Draft00 only exists in linux
+		if supportsP256Kyber {
 			require.True(t, slices.Contains(advertisedCurves, P256Kyber768Draft00))
 			expectedLength = 3
 		}

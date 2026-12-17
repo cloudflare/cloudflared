@@ -10,7 +10,7 @@ include:
     GOPROXY: "https://proxy.golang.org,direct"
   cache:
     key:
-      prefix: "$CI_COMMIT_REF_PROTECTED-$TARGET_ARCH"
+      prefix: "$CI_COMMIT_REF_PROTECTED-$GO_VERSION-$TARGET_ARCH"
       files:
         - go.mod
         - go.sum
@@ -37,7 +37,7 @@ macos-build-cloudflared: &mac-build
   script:
     - set -euo pipefail
     - ARCH=$(uname -m)
-    - echo ARCH=$ARCH - TARGET_ARCH=$TARGET_ARCH
+    - echo ARCH=$ARCH - TARGET_ARCH=$TARGET_ARCH - GO_VERSION=$GO_VERSION
     - ./.ci/scripts/mac/build.sh
 
 ###############################################
