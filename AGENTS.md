@@ -211,8 +211,8 @@ type TunnelProperties struct {
   exported `TLSConfigWithCurvePreferences` is the only supported entry
   point.
 - Two PQ modes are supported and apply identically to QUIC and HTTP/2:
-  - `PostQuantumPrefer` (default): `[X25519MLKEM768, P256Kyber768Draft00, CurveP256]`
-  - `PostQuantumStrict` (`--post-quantum`): `[X25519MLKEM768, P256Kyber768Draft00]`
+  - `PostQuantumPrefer` (default): `[X25519MLKEM768, CurveP256]`
+  - `PostQuantumStrict` (`--post-quantum`): `[X25519MLKEM768]`
 - FIPS and non-FIPS builds use the same curve list. Do NOT reintroduce a
   `fipsEnabled` branch in curve-selection code; if the two modes ever
   diverge, express the divergence inside `crypto/` so call sites remain
