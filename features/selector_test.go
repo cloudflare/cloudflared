@@ -55,10 +55,13 @@ func TestUnmarshalFeaturesRecord(t *testing.T) {
 }
 
 func TestFeaturePrecedenceEvaluationPostQuantum(t *testing.T) {
+	t.Parallel()
+
 	logger := zerolog.Nop()
 	tests := []struct {
 		name             string
 		cli              bool
+		cliFeatures      []string
 		expectedFeatures []string
 		expectedVersion  PostQuantumMode
 	}{
@@ -70,19 +73,29 @@ func TestFeaturePrecedenceEvaluationPostQuantum(t *testing.T) {
 		{
 			name:             "user_specified",
 			cli:              true,
-			expectedFeatures: []string{FeaturePostQuantum},
+			expectedFeatures: []string{FeaturePostQuantum, FeatureTunnelBootstrap},
+			expectedVersion:  PostQuantumStrict,
+		},
+		{
+			name:             "with local features",
+			cli:              true,
+			cliFeatures:      []string{FeatureDatagramV2},
+			expectedFeatures: []string{FeatureDatagramV2, FeaturePostQuantum, FeatureTunnelBootstrap},
 			expectedVersion:  PostQuantumStrict,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			resolver := &staticResolver{record: featuresRecord{}}
-			selector, err := newFeatureSelector(t.Context(), test.name, &logger, resolver, []string{}, test.cli, time.Second)
+			selector, err := newFeatureSelector(t.Context(), test.name, &logger, resolver, test.cliFeatures, test.cli, time.Second)
 			require.NoError(t, err)
 			snapshot := selector.Snapshot()
 			require.ElementsMatch(t, test.expectedFeatures, snapshot.FeaturesList)
 			require.Equal(t, test.expectedVersion, snapshot.PostQuantum)
+			require.Equal(t, test.cli, snapshot.SupportsTunnelBootstrap())
 		})
 	}
 }
@@ -146,6 +159,7 @@ func TestTunnelBootstrapOptIn(t *testing.T) {
 		name        string
 		record      string
 		cli         []string
+		pq          bool
 		wantEnabled bool
 	}{
 		{name: "missing field", record: `{}`},
@@ -158,6 +172,11 @@ func TestTunnelBootstrapOptIn(t *testing.T) {
 		{name: "lookup failure defaults off"},
 		{name: "invalid record defaults off", record: `{"support_tunnel_bootstrap":100,"dv3_2":"invalid"}`},
 		{name: "old name does not opt in", record: `{}`, cli: []string{"support_regionalization"}},
+		{name: "postquantum feature flag alone does not opt in", record: `{}`, cli: []string{FeaturePostQuantum}},
+		{name: "PQ overrides zero rollout", pq: true, record: `{"support_tunnel_bootstrap":0}`, wantEnabled: true},
+		{name: "PQ overrides lookup failure", pq: true, wantEnabled: true},
+		{name: "PQ overrides invalid record", pq: true, record: `{"dv3_2":"invalid"}`, wantEnabled: true},
+		{name: "PQ deduplicates explicit opt-ins", pq: true, record: `{}`, cli: []string{FeatureTunnelBootstrap, FeaturePostQuantum}, wantEnabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -168,11 +187,14 @@ func TestTunnelBootstrapOptIn(t *testing.T) {
 				}
 				return []byte(tc.record), nil
 			})
-			selector, err := newFeatureSelector(t.Context(), testAccountTag, &logger, resolver, tc.cli, false, time.Hour)
+			selector, err := newFeatureSelector(t.Context(), testAccountTag, &logger, resolver, tc.cli, tc.pq, time.Hour)
 			require.NoError(t, err)
 			snapshot := selector.Snapshot()
 			require.Equal(t, tc.wantEnabled, snapshot.SupportsTunnelBootstrap())
-			if tc.wantEnabled {
+			if tc.pq {
+				require.Equal(t, PostQuantumStrict, snapshot.PostQuantum)
+				require.ElementsMatch(t, []string{FeaturePostQuantum, FeatureTunnelBootstrap}, snapshot.FeaturesList)
+			} else if tc.wantEnabled {
 				require.Equal(t, []string{FeatureTunnelBootstrap}, snapshot.FeaturesList)
 			}
 		})
@@ -184,12 +206,14 @@ func TestTunnelBootstrapRolloutDoesNotRefresh(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
+		pq        bool
 		startup   string
 		refreshed string
 		want      bool
 	}{
 		{name: "stays off", startup: `{}`, refreshed: `{"support_tunnel_bootstrap":100,"dv3_2":100}`},
 		{name: "stays on", startup: `{"support_tunnel_bootstrap":100}`, refreshed: `{"support_tunnel_bootstrap":0,"dv3_2":100}`, want: true},
+		{name: "post-quantum stays on", pq: true, startup: `{"support_tunnel_bootstrap":0}`, refreshed: `{"support_tunnel_bootstrap":0,"dv3_2":100}`, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,7 +229,7 @@ func TestTunnelBootstrapRolloutDoesNotRefresh(t *testing.T) {
 					}
 					return []byte(tc.refreshed), nil
 				})
-				selector, err := newFeatureSelector(ctx, testAccountTag, &logger, resolver, nil, false, time.Minute)
+				selector, err := newFeatureSelector(ctx, testAccountTag, &logger, resolver, nil, tc.pq, time.Minute)
 				require.NoError(t, err)
 				startup := selector.Snapshot()
 				require.Equal(t, tc.want, startup.SupportsTunnelBootstrap())
@@ -217,6 +241,10 @@ func TestTunnelBootstrapRolloutDoesNotRefresh(t *testing.T) {
 				snapshot := selector.Snapshot()
 				require.Equal(t, DatagramV3, snapshot.DatagramVersion, "the DNS refresh must take effect for dynamic features")
 				require.Equal(t, tc.want, snapshot.SupportsTunnelBootstrap())
+				if tc.pq {
+					require.Equal(t, PostQuantumStrict, snapshot.PostQuantum)
+					require.ElementsMatch(t, []string{FeaturePostQuantum, FeatureTunnelBootstrap, FeatureDatagramV3_2}, snapshot.FeaturesList)
+				}
 			})
 		})
 	}
@@ -268,6 +296,8 @@ func TestSnapshotIsolation(t *testing.T) {
 }
 
 func TestStaticFeatures(t *testing.T) {
+	t.Parallel()
+
 	percentages := []uint32{0}
 	// PostQuantum Enabled from user flag
 	selector := newTestSelector(t, percentages, true, time.Second)

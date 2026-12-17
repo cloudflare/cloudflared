@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/quic-go/quic-go"
 	"github.com/rs/zerolog"
 
@@ -628,8 +627,6 @@ func (e *EdgeTunnelServer) serveQUIC(
 			return err, true
 		}
 		connLogger.ConnAwareLogger().Err(err).Msgf("Failed to dial a quic connection")
-
-		e.reportErrorToSentry(err, connOptions.FeatureSnapshot.PostQuantum)
 		return err, true
 	}
 
@@ -696,25 +693,6 @@ func mapQUICCloseError(err error) error {
 		return connection.ErrRegionChanged
 	default:
 		return err
-	}
-}
-
-// The reportErrorToSentry is an helper function that handles
-// verifies if an error should be reported to Sentry.
-func (e *EdgeTunnelServer) reportErrorToSentry(err error, pqMode features.PostQuantumMode) {
-	dialErr, ok := err.(*connection.EdgeQuicDialError)
-	if ok {
-		// The TransportError provides an Unwrap function however
-		// the err MAY not always be set
-		transportErr, ok := dialErr.Cause.(*quic.TransportError)
-		if ok &&
-			transportErr.ErrorCode.IsCryptoError() &&
-			pqMode == features.PostQuantumStrict {
-			// Only report to Sentry when using strict PQ and the error
-			// is a Crypto error reported by
-			// an EdgeQuicDialError
-			sentry.CaptureException(err)
-		}
 	}
 }
 
