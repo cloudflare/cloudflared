@@ -1,0 +1,184 @@
+Workaround for https://github.com/cloudflare/cloudflared/issues/1827
+
+Go 1.27.4/1.27.5 omit ML-DSA from the TLS signature_algorithms_cert extension
+(https://github.com/golang/go/issues/82536), which tells TLS 1.3 servers that
+cloudflared does not accept ML-DSA-signed certificates and breaks handshakes
+with ML-DSA-only origins (such as Kestrel/OpenSSL).
+
+This backports the code-only subset of the upstream Go 1.28 fix
+(https://github.com/golang/go/issues/81199, commit
+https://github.com/golang/go/commit/a28ebaf5c59c5b52f03ae5ce31a1058be0cdf10e)
+onto Go 1.27.5: stop sending the signature_algorithms_cert extension entirely 
+while keeping SHA-2 PKCS#1 v1.5 in signature_algorithms for certificate 
+compatibility (RFC 9846, Section 4.3.3) and continuing to reject PKCS#1 v1.5 
+in TLS 1.3 CertificateVerify messages.
+
+Remove this patch and all build-script hooks once cloudflared upgrades to a Go
+release containing golang/go#81199.
+---
+diff --git a/src/crypto/tls/auth.go b/src/crypto/tls/auth.go
+index 2ab127a8..cddb5f77 100644
+--- a/src/crypto/tls/auth.go
++++ b/src/crypto/tls/auth.go
+@@ -275,7 +275,7 @@ func selectSignatureScheme(vers uint16, c *Certificate, peerAlgs []SignatureSche
+ 	// Filter out any unsupported signature algorithms, for example due to
+ 	// FIPS 140-3 policy, tlssha1=0, or protocol version.
+ 	supportedAlgs = slices.DeleteFunc(supportedAlgs, func(sigAlg SignatureScheme) bool {
+-		return isDisabledSignatureAlgorithm(vers, sigAlg, false)
++		return isDisabledSignatureAlgorithm(vers, sigAlg, sigAlgHandshake)
+ 	})
+ 	if len(supportedAlgs) == 0 {
+ 		return 0, unsupportedCertificateError(c)
+diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
+index 8b0a380a..8c1c20a7 100644
+--- a/src/crypto/tls/common.go
++++ b/src/crypto/tls/common.go
+@@ -1792,11 +1792,18 @@ func unexpectedMessageError(wanted, got any) error {
+ 
+ var testingOnlySupportedSignatureAlgorithms []SignatureScheme
+ 
+-// supportedSignatureAlgorithms returns the supported signature algorithms for
+-// the given range of TLS versions, to advertise in ClientHello and
+-// CertificateRequest messages. An algorithm is included if it is enabled at any
+-// version in the range and allowed by tlsauth at the highest version offered.
++// supportedSignatureAlgorithms returns the signature algorithms supported in
++// handshake messages for the given range of TLS versions. An algorithm is
++// included if it is enabled at any version in the range and allowed by tlsauth
++// at the highest version offered.
+ func supportedSignatureAlgorithms(minVers, maxVers uint16) []SignatureScheme {
++	return enabledSignatureAlgorithms(minVers, maxVers, sigAlgHandshake)
++}
++
++// enabledSignatureAlgorithms returns the signature algorithms enabled for the
++// given use at any TLS version in the range and allowed by tlsauth at the
++// highest version offered.
++func enabledSignatureAlgorithms(minVers, maxVers uint16, use sigAlgUse) []SignatureScheme {
+ 	sigAlgs := defaultSupportedSignatureAlgorithms()
+ 	if testingOnlySupportedSignatureAlgorithms != nil {
+ 		sigAlgs = slices.Clone(testingOnlySupportedSignatureAlgorithms)
+@@ -1808,7 +1815,7 @@ func supportedSignatureAlgorithms(minVers, maxVers uint16) []SignatureScheme {
+ 			return true
+ 		}
+ 		for v := minVers; v <= maxVers; v++ {
+-			if !isDisabledSignatureAlgorithm(v, s, false) {
++			if !isDisabledSignatureAlgorithm(v, s, use) {
+ 				return false
+ 			}
+ 		}
+@@ -1816,9 +1823,20 @@ func supportedSignatureAlgorithms(minVers, maxVers uint16) []SignatureScheme {
+ 	})
+ }
+ 
++// A sigAlgUse is a purpose a signature algorithm can be enabled for.
++type sigAlgUse int
++
++const (
++	// sigAlgHandshake is a signature in a handshake message.
++	sigAlgHandshake sigAlgUse = iota
++	// sigAlgCertificate is a signature in a certificate. Every algorithm
++	// enabled for handshake messages is also enabled for certificates.
++	sigAlgCertificate
++)
++
+ var tlssha1 = godebug.New("tlssha1")
+ 
+-func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, isCert bool) bool {
++func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, use sigAlgUse) bool {
+ 	if fips140tls.Required() && !slices.Contains(allowedSignatureAlgorithmsFIPS, s) {
+ 		return true
+ 	}
+@@ -1828,11 +1846,6 @@ func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, isCert bool
+ 
+ 	switch s {
+ 	case MLDSA44, MLDSA65, MLDSA87:
+-		// Omit ML-DSA from signature_algorithms_cert in Go 1.27 to work
+-		// around non-compliant middleboxes. See https://go.dev/issue/82536.
+-		if isCert {
+-			return true
+-		}
+ 		// ML-DSA is not available in FIPS 140-3 module v1.0.0.
+ 		if fips140.Version() == "v1.0.0" {
+ 			return true
+@@ -1843,14 +1856,15 @@ func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, isCert bool
+ 		}
+ 	}
+ 
+-	// For the _cert extension we also include SHA-1 and PKCS#1 v1.5,
+-	// because it's more likely that something on our side will be
+-	// willing to accept a *-with-SHA1 certificate (e.g. with a custom
+-	// VerifyConnection or by a direct match with the CertPool), than that the
+-	// peer would have a better certificate but is just choosing not to send it.
+-	// crypto/x509 will refuse to verify important SHA-1 signatures anyway.
+-	if isCert {
+-		return false
++	// In certificates, PKCS#1 v1.5 with SHA-2 is enabled at any TLS version,
++	// since crypto/x509 verifies it. TLS 1.3 only bars it from handshake
++	// messages (RFC 9846, Section 4.3.3). Every other algorithm is enabled in
++	// certificates only where it is enabled in handshake messages.
++	if use == sigAlgCertificate {
++		sigType, sigHash, _ := typeAndHashFromSignatureScheme(s)
++		if sigType == signaturePKCS1v15 && sigHash != crypto.SHA1 {
++			return false
++		}
+ 	}
+ 
+ 	// TLS 1.3 removed support for PKCS#1 v1.5 and SHA-1 signatures,
+@@ -1870,21 +1884,13 @@ func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, isCert bool
+ 	return false
+ }
+ 
+-// supportedSignatureAlgorithmsCert returns the algorithms to advertise for
+-// signatures in certificates.
+-func supportedSignatureAlgorithmsCert(minVers, maxVers uint16) []SignatureScheme {
+-	sigAlgs := defaultSupportedSignatureAlgorithms()
+-	return slices.DeleteFunc(sigAlgs, func(s SignatureScheme) bool {
+-		if !authPolicyAllowsSignatureAlgorithm(maxVers, s) {
+-			return true
+-		}
+-		for v := minVers; v <= maxVers; v++ {
+-			if !isDisabledSignatureAlgorithm(v, s, true) {
+-				return false
+-			}
+-		}
+-		return true
+-	})
++// advertisedSignatureAlgorithms returns the contents of the
++// signature_algorithms and signature_algorithms_cert extensions to send in a
++// ClientHello or CertificateRequest for the given range of TLS versions.
++// Without signature_algorithms_cert, signature_algorithms also applies to
++// certificates (RFC 9846, Section 4.3.3). See go.dev/issue/81199.
++func advertisedSignatureAlgorithms(minVers, maxVers uint16) (sigAlgs, sigAlgsCert []SignatureScheme) {
++	return enabledSignatureAlgorithms(minVers, maxVers, sigAlgCertificate), nil
+ }
+ 
+ func isSupportedSignatureAlgorithm(sigAlg SignatureScheme, supportedSignatureAlgorithms []SignatureScheme) bool {
+diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
+index ad00a18f..f7c78fda 100644
+--- a/src/crypto/tls/handshake_client.go
++++ b/src/crypto/tls/handshake_client.go
+@@ -127,8 +127,8 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
+ 	}
+ 
+ 	if maxVersion >= VersionTLS12 {
+-		hello.supportedSignatureAlgorithms = supportedSignatureAlgorithms(minVersion, maxVersion)
+-		hello.supportedSignatureAlgorithmsCert = supportedSignatureAlgorithmsCert(minVersion, maxVersion)
++		hello.supportedSignatureAlgorithms, hello.supportedSignatureAlgorithmsCert =
++			advertisedSignatureAlgorithms(minVersion, maxVersion)
+ 	}
+ 
+ 	var keyShareKeys map[CurveID]*keySharePrivateKeys
+diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
+index 1aee3b97..348b7c0a 100644
+--- a/src/crypto/tls/handshake_server_tls13.go
++++ b/src/crypto/tls/handshake_server_tls13.go
+@@ -839,8 +839,8 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
+ 		certReq := new(certificateRequestMsgTLS13)
+ 		certReq.ocspStapling = true
+ 		certReq.scts = true
+-		certReq.supportedSignatureAlgorithms = supportedSignatureAlgorithms(c.vers, c.vers)
+-		certReq.supportedSignatureAlgorithmsCert = supportedSignatureAlgorithmsCert(c.vers, c.vers)
++		certReq.supportedSignatureAlgorithms, certReq.supportedSignatureAlgorithmsCert =
++			advertisedSignatureAlgorithms(c.vers, c.vers)
+ 		if c.config.ClientCAs != nil {
+ 			certReq.certificateAuthorities = c.config.ClientCAs.Subjects()
+ 		}

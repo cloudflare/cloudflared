@@ -1,0 +1,2 @@
+# Keep Go stdlib patches in LF so `git apply` matches Go's LF sources on Windows runners.
+*.patch text eol=lf
