@@ -149,12 +149,6 @@ var (
 		EnvVars: []string{"TUNNEL_TRANSPORT_PROTOCOL"},
 		Hidden:  true,
 	})
-	postQuantumFlag = altsrc.NewBoolFlag(&cli.BoolFlag{
-		Name:    flags.PostQuantum,
-		Usage:   "When given creates an experimental post-quantum secure tunnel",
-		Aliases: []string{"pq"},
-		EnvVars: []string{"TUNNEL_POST_QUANTUM"},
-	})
 	sortInfoByFlag = &cli.StringFlag{
 		Name:    "sort-by",
 		Value:   "createdAt",
@@ -711,12 +705,22 @@ func renderOutput(format string, v interface{}) error {
 	}
 }
 
+func newPostQuantumFlag(shouldHide bool) *altsrc.BoolFlag {
+	return altsrc.NewBoolFlag(&cli.BoolFlag{
+		Name:    flags.PostQuantum,
+		Usage:   "Require post-quantum key exchange for connections to Cloudflare's edge network and enable ML-DSA certificates and signatures.",
+		Aliases: []string{"pq"},
+		EnvVars: []string{"TUNNEL_POST_QUANTUM"},
+		Hidden:  shouldHide,
+	})
+}
+
 func buildRunCommand() *cli.Command {
 	//nolint: prealloc
 	cliFlags := []cli.Flag{
 		credentialsFileFlag,
 		credentialsContentsFlag,
-		postQuantumFlag,
+		newPostQuantumFlag(false),
 		selectProtocolFlag,
 		featuresFlag,
 		tunnelTokenFlag,

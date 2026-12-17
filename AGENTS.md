@@ -237,6 +237,9 @@ type TunnelProperties struct {
   valid QUIC and HTTP/2 SNIs from the Tunnel Bootstrap Worker (`POST /v1/bootstrap`)
   before the first edge connection. The Worker is authoritative: requests retry
   until validation succeeds or shutdown cancels the fetch.
+- Enabling `--post-quantum` always enables `support_tunnel_bootstrap` regardless
+  of the `cfd-features.argotunnel.com` TXT rollout, DNS lookup failures, or
+  local `--features` settings.
 - Ordinary reconnects reuse the bootstrapped SNIs. An account region change
   drains the connection group before refreshing only the QUIC SNI; the HTTP/2
   SNI is kept until the full region-change refresh is implemented (TUN-11529).

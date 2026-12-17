@@ -10,6 +10,8 @@ import (
 )
 
 func TestGenerateConnectionOptions(t *testing.T) {
+	t.Parallel()
+
 	version := "1234"
 	arch := "linux_amd64"
 	originIP := net.ParseIP("192.168.1.1")
@@ -26,12 +28,13 @@ func TestGenerateConnectionOptions(t *testing.T) {
 	require.Equal(t, arch, connOptions.client.Arch)
 	require.Equal(t, config.ConnectorID[:], connOptions.client.ClientID)
 
-	// Vaidate snapshot feature fields against the connOptions generated
+	// Validate snapshot feature fields against the connOptions generated
 	snapshot := config.featureSelector.Snapshot()
 	require.Equal(t, features.DatagramV3, snapshot.DatagramVersion)
 	require.Equal(t, features.DatagramV3, connOptions.FeatureSnapshot.DatagramVersion)
 
 	pogsConnOptions := connOptions.ConnectionOptions()
+	require.ElementsMatch(t, snapshot.FeaturesList, pogsConnOptions.Client.Features)
 	require.Equal(t, connOptions.client, pogsConnOptions.Client)
 	require.Equal(t, originIP, pogsConnOptions.OriginLocalIP)
 	require.False(t, pogsConnOptions.ReplaceExisting)
@@ -43,8 +46,8 @@ type mockFeatureSelector struct{}
 
 func (m *mockFeatureSelector) Snapshot() features.FeatureSnapshot {
 	return features.FeatureSnapshot{
-		PostQuantum:     features.PostQuantumPrefer,
+		PostQuantum:     features.PostQuantumStrict,
 		DatagramVersion: features.DatagramV3,
-		FeaturesList:    []string{features.FeaturePostQuantum, features.FeatureDatagramV3_2},
+		FeaturesList:    []string{features.FeaturePostQuantum, features.FeatureTunnelBootstrap, features.FeatureDatagramV3_2},
 	}
 }

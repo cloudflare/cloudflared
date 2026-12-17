@@ -141,7 +141,7 @@ func TestStartupBootstrap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var requests, attempts int
+			var requests, rootRequests, attempts int
 			var s *Supervisor
 			snis := map[string]string{"quic": tc.responseQUIC, "http2": tc.responseHTTP2}
 			if tc.probeSNI != "" {
@@ -169,6 +169,7 @@ func TestStartupBootstrap(t *testing.T) {
 			stub, ok := s.bootstrapClient.(*stubBootstrapClient)
 			require.True(t, ok)
 			stub.fetchRootCAs = func(context.Context) ([]*x509.Certificate, error) {
+				rootRequests++
 				return certs[:1], nil
 			}
 
@@ -201,6 +202,11 @@ func TestStartupBootstrap(t *testing.T) {
 			require.Equal(t, 1, bootstrapNotifications)
 			require.Equal(t, 2, attempts, "the second connection attempt must reuse the startup settings")
 			require.Equal(t, 1, requests)
+			if tc.caOverride {
+				require.Zero(t, rootRequests)
+			} else {
+				require.Equal(t, 1, rootRequests)
+			}
 			require.Equal(t, "default.example", base.ServerName)
 		})
 	}
