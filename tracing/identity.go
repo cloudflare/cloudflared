@@ -100,6 +100,9 @@ func padTracingID(tracingID string) (string, error) {
 	if len(tracingID) == 0 {
 		return "", fmt.Errorf("missing tracing ID")
 	}
+	if len(tracingID) > traceID128bitsWidth {
+		return "", fmt.Errorf("tracing ID length %d exceeds maximum %d", len(tracingID), traceID128bitsWidth)
+	}
 	if len(tracingID) == traceID128bitsWidth {
 		return tracingID, nil
 	}
