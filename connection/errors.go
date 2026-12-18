@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -57,6 +58,12 @@ func (e ServerRegisterTunnelError) Unwrap() error {
 func serverRegistrationErrorFromRPC(err error) ServerRegisterTunnelError {
 	if err.Error() == RateLimitExceededRegistrationCode {
 		return ServerRegisterTunnelError{Cause: ErrRateLimitExceeded, Permanent: true}
+	}
+	// The registration client gives up after its own request timeout. That says
+	// nothing about the tunnel credentials, so it is worth another attempt, as
+	// it already is once a connection has registered.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ServerRegisterTunnelError{Cause: err, Permanent: false}
 	}
 	if retryable, ok := err.(*tunnelpogs.RetryableError); ok {
 		return ServerRegisterTunnelError{
