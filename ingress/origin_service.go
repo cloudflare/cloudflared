@@ -72,6 +72,8 @@ type httpService struct {
 	hostHeader     string
 	transport      *http.Transport
 	matchSNIToHost bool
+	// sniTransports holds one transport per TLS server name when matchSNIToHost is set.
+	sniTransports *sniTransportPool
 }
 
 func (o *httpService) start(log *zerolog.Logger, _ <-chan struct{}, cfg OriginRequestConfig) error {
@@ -82,6 +84,15 @@ func (o *httpService) start(log *zerolog.Logger, _ <-chan struct{}, cfg OriginRe
 	o.hostHeader = cfg.HTTPHostHeader
 	o.transport = transport
 	o.matchSNIToHost = cfg.MatchSNIToHost
+	if cfg.MatchSNIToHost {
+		// Each server name gets a copy of the base transport (same dialer, timeouts and TLS settings) that only differs
+		// in the SNI it sends.
+		o.sniTransports = newSNITransportPool(func(serverName string) *http.Transport {
+			t := transport.Clone()
+			t.TLSClientConfig.ServerName = serverName
+			return t
+		})
+	}
 	return nil
 }
 
