@@ -19,6 +19,7 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
+	"github.com/cloudflare/cloudflared/cmd/cloudflared/telemetry"
 )
 
 const (
@@ -102,10 +103,12 @@ func (v *WorkersVersion) Apply() error {
 	// Check if the currently running version has the same checksum
 	if downloadSum == buildInfo.Checksum {
 		// Currently running binary matches the downloaded binary so we have no reason to update. This is
-		// typically unexpected, as such we emit a sentry event.
-		localHub := sentry.CurrentHub().Clone()
+		// typically unexpected, so report it when telemetry is enabled.
 		err := errors.New("checksum validation matches currently running process")
-		localHub.CaptureException(err)
+		if !telemetry.Disabled() {
+			localHub := sentry.CurrentHub().Clone()
+			localHub.CaptureException(err)
+		}
 		// Make sure to cleanup the new downloaded file since we aren't upgrading versions.
 		os.Remove(newFilePath)
 		return err
