@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func createRequestData(version, command uint8, ip net.IP, port uint16) []byte {
@@ -14,7 +15,7 @@ func createRequestData(version, command uint8, ip net.IP, port uint16) []byte {
 	b := []byte{version, command, 0}
 
 	// append the ip
-	if len(ip) == net.IPv4len {
+	if ip.To4() != nil {
 		b = append(b, 1)
 		b = append(b, ip.To4()...)
 	} else {
@@ -36,14 +37,14 @@ func createRequest(t *testing.T, version, command uint8, ipStr string, port uint
 	reader := bytes.NewReader(data)
 	req, err := NewRequest(reader)
 	if shouldFail {
-		assert.Error(t, err)
+		require.Error(t, err)
 		return nil
 	}
-	assert.NoError(t, err)
-	assert.True(t, req.Version == socks5Version, "version doesn't match expectation: %v", req.Version)
-	assert.True(t, req.Command == command, "command doesn't match expectation: %v", req.Command)
-	assert.True(t, req.DestAddr.Port == int(port), "port doesn't match expectation: %v", req.DestAddr.Port)
-	assert.True(t, req.DestAddr.IP.String() == ipStr, "ip doesn't match expectation: %v", req.DestAddr.IP.String())
+	require.NoError(t, err)
+	assert.Equal(t, socks5Version, req.Version, "version doesn't match expectation")
+	assert.Equal(t, command, req.Command, "command doesn't match expectation")
+	assert.Equal(t, int(port), req.DestAddr.Port, "port doesn't match expectation")
+	assert.Equal(t, ipStr, req.DestAddr.IP.String(), "ip doesn't match expectation")
 
 	return req
 }
@@ -66,4 +67,19 @@ func TestInValidVersionRequest(t *testing.T) {
 
 func TestInValidIPRequest(t *testing.T) {
 	createRequest(t, 4, connectCommand, "127.0.01", 1337, true)
+}
+
+func TestInvalidReservedByteRequest(t *testing.T) {
+	t.Parallel()
+	data := createRequestData(socks5Version, bindCommand, net.ParseIP("127.0.0.1"), 0)
+	data[2] = 1
+	_, err := NewRequest(bytes.NewReader(data))
+	require.Error(t, err)
+}
+
+func TestEmptyFQDNRequest(t *testing.T) {
+	t.Parallel()
+	data := []byte{socks5Version, bindCommand, 0, fqdnAddress, 0, 0, 0}
+	_, err := NewRequest(bytes.NewReader(data))
+	require.Error(t, err)
 }
