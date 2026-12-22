@@ -83,7 +83,7 @@ func StartClient(conn Connection, stream io.ReadWriter, options *StartOptions) e
 // WebSocket connection to the edge (originURL).
 // `Serve` always closes `listener`.
 func Serve(remoteConn Connection, listener net.Listener, shutdownC <-chan struct{}, options *StartOptions) error {
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	errChan := make(chan error)
 
 	go func() {
@@ -111,7 +111,7 @@ func Serve(remoteConn Connection, listener net.Listener, shutdownC <-chan struct
 
 // serveConnection handles connections for the Serve() call
 func serveConnection(remoteConn Connection, c net.Conn, options *StartOptions) {
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	_ = remoteConn.ServeStream(options, c)
 }
 
@@ -151,6 +151,9 @@ func BuildAccessRequest(options *StartOptions, log *zerolog.Logger) (*http.Reque
 	if err != nil {
 		return nil, err
 	}
+	if options.Host != "" {
+		originRequest.Host = options.Host
+	}
 	originRequest.Header.Set(CFAccessTokenHeader, token)
 
 	for k, v := range options.Headers {
@@ -171,7 +174,7 @@ func SetBastionDest(header http.Header, destination string) {
 func ResolveBastionDest(r *http.Request) (string, error) {
 	jumpDestination := r.Header.Get(cfJumpDestinationHeader)
 	if jumpDestination == "" {
-		return "", fmt.Errorf("Did not receive final destination from client. The --destination flag is likely not set on the client side")
+		return "", fmt.Errorf("Did not receive final destination from client. The --destination flag is likely not set on the client side") //nolint:staticcheck // preserve existing error message
 	}
 	// Strip scheme and path set by client. Without a scheme
 	// Parsing a hostname and path without scheme might not return an error due to parsing ambiguities
