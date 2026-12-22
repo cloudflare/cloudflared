@@ -240,9 +240,25 @@ func probeTarget(
 		}
 	}
 
-	best := probeWithRetry(ctx, addrs[0], probeFn)
-	for _, addr := range addrs[1:] {
-		if r := probeWithRetry(ctx, addr, probeFn); r.ProbeStatus == Pass {
+	// Probe every address family concurrently, so that a slow or dropped family
+	// (for example IPv4 QUIC packets silently discarded) cannot use up the shared
+	// suite deadline before the other family has been tried.
+	results := make([]CheckResult, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = probeWithRetry(ctx, addr, probeFn)
+		}()
+	}
+	wg.Wait()
+
+	// Keep the first address's result unless a later address passed, matching
+	// the previous sequential behavior.
+	best := results[0]
+	for _, r := range results[1:] {
+		if r.ProbeStatus == Pass {
 			best = r
 		}
 	}
