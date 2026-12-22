@@ -304,6 +304,53 @@ func TestServeWS(t *testing.T) {
 	require.False(t, respWriter.panicked)
 }
 
+// TestServeWSWithoutURLHost makes sure a websocket reaches the origin with a scheme and host in its URL when the
+// http2 server hands it over with the path alone, as it does a plain HTTP request. See issues #560 and #1208.
+func TestServeWSWithoutURLHost(t *testing.T) {
+	t.Parallel()
+	http2Conn, _ := newTestHTTP2Connection()
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	respWriter := newWSRespWriter()
+	readPipe, writePipe := io.Pipe()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/ws/echo", readPipe)
+	require.NoError(t, err)
+	req.Host = "localhost:8080"
+	req.Header.Set(InternalUpgradeHeader, WebsocketUpgrade)
+
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		http2Conn.ServeHTTP(respWriter, req)
+		respWriter.close()
+		// If the origin refused the request, nothing reads the request's body or writes a response: end both, so the
+		// test fails at the read rather than waits.
+		_ = readPipe.Close()
+		_ = respWriter.writePipe.Close()
+	}()
+
+	data := []byte("test websocket")
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- wsutil.WriteClientBinary(writePipe, data)
+	}()
+
+	respBody, err := wsutil.ReadServerBinary(respWriter.RespBody())
+	require.NoError(t, err, "the origin got no websocket: its URL had no scheme or host")
+	require.Equal(t, data, respBody, "expect %s, got %s", string(data), string(respBody))
+	require.NoError(t, <-writeDone)
+
+	cancel()
+	resp := respWriter.Result()
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	<-serveDone
+	require.False(t, respWriter.panicked)
+}
+
 // TestNoWriteAfterServeHTTPReturns is a regression test of https://jira.cfdata.org/browse/TUN-5184
 // to make sure we don't write to the ResponseWriter after the ServeHTTP method returns
 func TestNoWriteAfterServeHTTPReturns(t *testing.T) {

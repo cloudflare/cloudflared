@@ -77,6 +77,10 @@ func (moc *mockOriginProxy) ProxyHTTP(
 ) error {
 	req := tr.Request
 	if isWebsocket {
+		// net/http refuses to send a request whose URL has no scheme or host, so an origin would never see it.
+		if req.URL.Scheme == "" || req.URL.Host == "" {
+			return fmt.Errorf("websocket request URL %q has no scheme or host", req.URL)
+		}
 		switch req.URL.Path {
 		case "/ws/echo":
 			return wsEchoEndpoint(w, req)
