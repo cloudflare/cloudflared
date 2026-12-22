@@ -13,6 +13,11 @@ Such usages are available under `cloudflared access help`.
 You can instead use [WARP client](https://developers.cloudflare.com/warp-client/)
 to access private origins behind Tunnels for Layer 4 traffic without requiring `cloudflared access` commands on the client side.
 
+## Error telemetry
+
+To disable Sentry error reporting, set `NO_TELEMETRY=true` or pass the global
+`--no-telemetry` flag before a command (for example, `cloudflared --no-telemetry tunnel run`).
+
 
 ## Before you get started
 
