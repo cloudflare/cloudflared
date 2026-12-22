@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/features"
 	"github.com/cloudflare/cloudflared/mocks"
+	cfdquic "github.com/cloudflare/cloudflared/quic"
 )
 
 const (
@@ -636,6 +638,105 @@ func TestRun_IPVersionRestriction(t *testing.T) {
 			requireStatuses(t, report, Pass, Pass, Pass, Pass, Pass, Pass, Pass)
 		})
 	}
+}
+
+// TestRun_HangingIPv6DoesNotFailOtherRegions verifies that, with automatic IP
+// selection on a host without a working IPv6 route, slow IPv6 probes against
+// one region do not use up the suite deadline and make another region's
+// reachable IPv4 address be reported as failed.
+func TestRun_HangingIPv6DoesNotFailOtherRegions(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+
+	dns := mocks.NewMockDNSResolver(ctrl)
+	tcp := mocks.NewMockTCPDialer(ctrl)
+	quicD := mocks.NewMockQUICDialer(ctrl)
+	mgmt := mocks.NewMockManagementDialer(ctrl)
+	fakeQUICConn := newFakeQUICConn(ctrl)
+
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
+
+	// IPv4 dials succeed; IPv6 dials hang until their context is done.
+	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ time.Duration, _ *tls.Config, addr *net.TCPAddr, _ net.IP) (net.Conn, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if addr.IP.To4() == nil {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nopConn{}, nil
+		}).AnyTimes()
+	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ *quic.Config, _ *tls.Config, addr netip.AddrPort, _ net.IP, _ uint8, _ *zerolog.Logger, _ dialopts.DialOpts) (cfdquic.QUICConnection, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !addr.Addr().Unmap().Is4() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return fakeQUICConn, nil
+		}).AnyTimes()
+	mgmt.EXPECT().DialContext(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nopConn{}, nil)
+
+	report := Run(t.Context(), emptyCert, Config{Timeout: time.Second, IPVersion: allregions.Auto},
+		features.PostQuantumPrefer, nopLogger(), RunDialers{DNSResolver: dns, TCPDialer: tcp, QUICDialer: quicD, ManagementDialer: mgmt})
+
+	// 2 DNS + 2 QUIC + 2 HTTP2 + 1 API: every region is reachable over IPv4.
+	requireStatuses(t, report, Pass, Pass, Pass, Pass, Pass, Pass, Pass)
+}
+
+// TestRun_HangingIPv4DoesNotFailWorkingIPv6 is the mirror of
+// TestRun_HangingIPv6DoesNotFailOtherRegions: with automatic IP selection on a
+// host where IPv4 packets are silently dropped but IPv6 works, the slow IPv4
+// probes inside a region must not use up the suite deadline before that
+// region's reachable IPv6 address has been tried.
+func TestRun_HangingIPv4DoesNotFailWorkingIPv6(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+
+	dns := mocks.NewMockDNSResolver(ctrl)
+	tcp := mocks.NewMockTCPDialer(ctrl)
+	quicD := mocks.NewMockQUICDialer(ctrl)
+	mgmt := mocks.NewMockManagementDialer(ctrl)
+	fakeQUICConn := newFakeQUICConn(ctrl)
+
+	dns.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(twoRegionAddrsBothFamilies(), nil)
+
+	// IPv6 dials succeed; IPv4 dials hang until their context is done.
+	tcp.EXPECT().DialEdge(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ time.Duration, _ *tls.Config, addr *net.TCPAddr, _ net.IP) (net.Conn, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if addr.IP.To4() != nil {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nopConn{}, nil
+		}).AnyTimes()
+	quicD.EXPECT().DialQuic(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ *quic.Config, _ *tls.Config, addr netip.AddrPort, _ net.IP, _ uint8, _ *zerolog.Logger, _ dialopts.DialOpts) (cfdquic.QUICConnection, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if addr.Addr().Unmap().Is4() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return fakeQUICConn, nil
+		}).AnyTimes()
+	mgmt.EXPECT().DialContext(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nopConn{}, nil)
+
+	report := Run(t.Context(), emptyCert, Config{Timeout: time.Second, IPVersion: allregions.Auto},
+		features.PostQuantumPrefer, nopLogger(), RunDialers{DNSResolver: dns, TCPDialer: tcp, QUICDialer: quicD, ManagementDialer: mgmt})
+
+	// 2 DNS + 2 QUIC + 2 HTTP2 + 1 API: every region is reachable over IPv6.
+	requireStatuses(t, report, Pass, Pass, Pass, Pass, Pass, Pass, Pass)
 }
 
 // TestRun_EdgeAddrs_SingleAddr verifies that a single --edge addr bypasses DNS
