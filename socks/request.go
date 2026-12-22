@@ -1,8 +1,10 @@
 package socks
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 )
@@ -76,12 +78,15 @@ func NewRequest(bufConn io.Reader) (*Request, error) {
 	// Read the version byte
 	header := []byte{0, 0, 0}
 	if _, err := io.ReadAtLeast(bufConn, header, 3); err != nil {
-		return nil, fmt.Errorf("Failed to get command version: %v", err)
+		return nil, fmt.Errorf("failed to get command version: %w", err)
 	}
 
 	// ensure compatibility
 	if header[0] != socks5Version {
-		return nil, fmt.Errorf("Unsupported command version: %v", header[0])
+		return nil, fmt.Errorf("unsupported command version: %v", header[0])
+	}
+	if header[2] != 0 {
+		return nil, fmt.Errorf("invalid reserved byte in SOCKS request: %v", header[2])
 	}
 
 	// Read in the destination address
@@ -102,29 +107,35 @@ func sendReply(w io.Writer, resp uint8, addr *AddrSpec) error {
 	var addrType uint8
 	var addrBody []byte
 	var addrPort uint16
+	if addr != nil {
+		var err error
+		addrPort, err = portToUint16(addr.Port)
+		if err != nil {
+			return err
+		}
+	}
 	switch {
 	case addr == nil:
 		addrType = ipv4Address
 		addrBody = []byte{0, 0, 0, 0}
-		addrPort = 0
 
 	case addr.FQDN != "":
+		if len(addr.FQDN) > 255 {
+			return fmt.Errorf("FQDN is too long to format in SOCKS reply")
+		}
 		addrType = fqdnAddress
-		addrBody = append([]byte{byte(len(addr.FQDN))}, addr.FQDN...)
-		addrPort = uint16(addr.Port)
+		addrBody = append([]byte{uint8(len(addr.FQDN) & 0xff)}, addr.FQDN...)
 
 	case addr.IP.To4() != nil:
 		addrType = ipv4Address
 		addrBody = []byte(addr.IP.To4())
-		addrPort = uint16(addr.Port)
 
 	case addr.IP.To16() != nil:
 		addrType = ipv6Address
 		addrBody = []byte(addr.IP.To16())
-		addrPort = uint16(addr.Port)
 
 	default:
-		return fmt.Errorf("Failed to format address: %v", addr)
+		return fmt.Errorf("failed to format address: %v", addr)
 	}
 
 	// Format the message
@@ -134,12 +145,18 @@ func sendReply(w io.Writer, resp uint8, addr *AddrSpec) error {
 	msg[2] = 0 // Reserved
 	msg[3] = addrType
 	copy(msg[4:], addrBody)
-	msg[4+len(addrBody)] = byte(addrPort >> 8)
-	msg[4+len(addrBody)+1] = byte(addrPort & 0xff)
+	binary.BigEndian.PutUint16(msg[4+len(addrBody):], addrPort)
 
 	// Send the message
 	_, err := w.Write(msg)
 	return err
+}
+
+func portToUint16(port int) (uint16, error) {
+	if port < 0 || port > math.MaxUint16 {
+		return 0, fmt.Errorf("invalid SOCKS port %d", port)
+	}
+	return uint16(port), nil
 }
 
 // readAddrSpec is used to read AddrSpec.
@@ -149,7 +166,7 @@ func readAddrSpec(r io.Reader) (*AddrSpec, error) {
 
 	// Get the address type
 	addrType := []byte{0}
-	if _, err := r.Read(addrType); err != nil {
+	if _, err := io.ReadFull(r, addrType); err != nil {
 		return nil, err
 	}
 
@@ -170,10 +187,13 @@ func readAddrSpec(r io.Reader) (*AddrSpec, error) {
 		d.IP = net.IP(addr)
 
 	case fqdnAddress:
-		if _, err := r.Read(addrType); err != nil {
+		if _, err := io.ReadFull(r, addrType); err != nil {
 			return nil, err
 		}
 		addrLen := int(addrType[0])
+		if addrLen == 0 {
+			return nil, fmt.Errorf("empty domain name in SOCKS address")
+		}
 		fqdn := make([]byte, addrLen)
 		if _, err := io.ReadAtLeast(r, fqdn, addrLen); err != nil {
 			return nil, err
@@ -181,7 +201,7 @@ func readAddrSpec(r io.Reader) (*AddrSpec, error) {
 		d.FQDN = string(fqdn)
 
 	default:
-		return nil, fmt.Errorf("Unrecognized address type")
+		return nil, fmt.Errorf("unrecognized address type")
 	}
 
 	// Read the port
