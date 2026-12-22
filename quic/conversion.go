@@ -46,6 +46,7 @@ func packetDropReasonString(reason qlog.PacketDropReason) string {
 		qlog.PacketDropPayloadDecryptError,
 		qlog.PacketDropProtocolViolation,
 		qlog.PacketDropDOSPrevention,
+		qlog.PacketDropRetryQueueFull,
 		qlog.PacketDropUnsupportedVersion,
 		qlog.PacketDropUnexpectedPacket,
 		qlog.PacketDropUnexpectedSourceConnectionID,
