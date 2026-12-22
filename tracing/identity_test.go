@@ -44,6 +44,10 @@ func TestNewIdentity(t *testing.T) {
 			testCase: "missing separator",
 			trace:    "ec31ad8a01fde11fdcabe2efdce3687352726f6cabc144f501",
 		},
+		{
+			testCase: "trace ID exceeds 128 bits",
+			trace:    "0ec31ad8a01fde11fdcabe2efdce36873:52726f6cabc144f5:0:1",
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -58,7 +62,6 @@ func TestNewIdentity(t *testing.T) {
 			err = deserializedIdentity.UnmarshalBinary(serializedIdentity)
 			require.NoError(t, err)
 			require.Equal(t, identity, deserializedIdentity)
-
 		} else {
 			require.Error(t, err)
 			require.Nil(t, identity)
