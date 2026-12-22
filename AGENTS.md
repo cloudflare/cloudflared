@@ -253,7 +253,22 @@ type TunnelProperties struct {
 - Instrument code with Prometheus metrics
 - Use OpenTelemetry for distributed tracing
 - Include structured logging with relevant context
-- Check if metrics are emitted as deltas to confirm need to guard for zero values, such as when importing or updating dependencies, e.g. quic-go
+- Follow the existing registration pattern in the owning package. Use `promauto`
+  for package-level collectors where that is the established pattern, and accept
+  a `prometheus.Registerer` when callers or tests need an isolated registry.
+- Record metrics on real events with `WithLabelValues(...).Inc()`, `Add(n)`, or
+  `Observe(v)`. Do not pre-initialize every possible label combination with
+  zero-valued samples; vector series are created when first observed, and queries
+  should handle missing series where a zero is needed.
+- Use the package's established metrics namespace and subsystem. Counter names
+  end in `_total`, histogram names include the measured unit (for example,
+  `_seconds`), and help text explains the metric and its labels.
+- Keep labels to bounded, stable values such as protocol, result class, or a
+  finite reason enum. Do not use raw error strings, hostnames, or other
+  high-cardinality values as labels.
+- When consuming or updating a dependency that exposes metrics, check whether
+  values are cumulative or emitted as deltas before adding zero-value guards or
+  changing aggregation behavior (for example, quic-go metrics).
 
 ## Boundaries
 
