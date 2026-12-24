@@ -168,6 +168,66 @@ func Test_rule_matches(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "Hostname with trailing dot in request, pass",
+			rule: Rule{
+				Hostname: "example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://example.com."),
+			},
+			want: true,
+		},
+		{
+			name: "Hostname with trailing dot in rule, pass",
+			rule: Rule{
+				Hostname: "example.com.",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://example.com"),
+			},
+			want: true,
+		},
+		{
+			name: "Hostname with trailing dot in rule and request, pass",
+			rule: Rule{
+				Hostname: "example.com.",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://example.com."),
+			},
+			want: true,
+		},
+		{
+			name: "Wildcard hostname with trailing dot in request, pass",
+			rule: Rule{
+				Hostname: "*.example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://adam.example.com."),
+			},
+			want: true,
+		},
+		{
+			name: "Wildcard hostname with trailing dot in rule, pass",
+			rule: Rule{
+				Hostname: "*.example.com.",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://adam.example.com"),
+			},
+			want: true,
+		},
+		{
+			name: "Only one trailing dot is ignored, fail",
+			rule: Rule{
+				Hostname: "example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://example.com.."),
+			},
+			want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
