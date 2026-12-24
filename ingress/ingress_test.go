@@ -695,6 +695,16 @@ func TestFindMatchingRule(t *testing.T) {
 			wantRuleIndex: 0,
 		},
 		{
+			host:          "tunnel-a.example.com.",
+			path:          "/",
+			wantRuleIndex: 0,
+		},
+		{
+			host:          "tunnel-a.example.com.:443",
+			path:          "/",
+			wantRuleIndex: 0,
+		},
+		{
 			host:          "tunnel-b.example.com",
 			path:          "/health",
 			wantRuleIndex: 1,
@@ -990,6 +1000,11 @@ ingress:
 		{
 			name:        "normal admin path",
 			rawURL:      "https://app.example.com/admin/index.html",
+			wantRuleNum: 1,
+		},
+		{
+			name:        "hostname with trailing dot enters admin",
+			rawURL:      "https://app.example.com./admin/index.html",
 			wantRuleNum: 1,
 		},
 
