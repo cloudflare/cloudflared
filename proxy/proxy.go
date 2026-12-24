@@ -107,7 +107,7 @@ func (p *Proxy) ProxyHTTP(
 	tr *tracing.TracedHTTPRequest,
 	isWebsocket bool,
 ) error {
-	incrementRequests()
+	incrementConcurrentRequests()
 	defer decrementConcurrentRequests()
 
 	req := tr.Request
@@ -118,6 +118,10 @@ func (p *Proxy) ProxyHTTP(
 		p.log.Debug().
 			Str("authOutcome", outcome).
 			Msg("Quick Tunnel authentication decision")
+		if err != nil || decision != connection.HTTPRequestAuthorizationAllowed {
+			// No ingress rule is selected for a rejected request, but it still counts.
+			requests.countRequest(requestInfo{req: req, isWebsocket: isWebsocket})
+		}
 		if err != nil {
 			p.log.Warn().Err(err).Msg("HTTP request authorization failed before origin selection")
 			return nil
@@ -135,11 +139,13 @@ func (p *Proxy) ProxyHTTP(
 	rule, ruleNum := p.ingressRules.FindMatchingRule(req.Host, req.URL)
 	ruleSpan.SetAttributes(attribute.Int("rule-num", ruleNum))
 	ruleSpan.End()
+	info := requestInfo{rule: rule, req: req, isWebsocket: isWebsocket}
+	requests.countRequest(info)
 	logger := newHTTPLogger(p.log, tr.ConnIndex, req, ruleNum, rule.Service.String())
 	logHTTPRequest(&logger, req)
 	if err, applied := p.applyIngressMiddleware(rule, req, w); err != nil {
 		if applied {
-			logRequestError(&logger, err)
+			logRequestError(&logger, err, info)
 			return nil
 		}
 		return err
@@ -154,8 +160,9 @@ func (p *Proxy) ProxyHTTP(
 			isWebsocket,
 			rule.Config.DisableChunkedEncoding,
 			&logger,
+			info,
 		); err != nil {
-			logRequestError(&logger, err)
+			logRequestError(&logger, err, info)
 			return err
 		}
 		return nil
@@ -171,7 +178,7 @@ func (p *Proxy) ProxyHTTP(
 		rws := connection.NewHTTPResponseReadWriterAcker(w, flusher, req)
 		logger := logger.With().Str(logFieldDestAddr, dest).Logger()
 		if err := p.proxyStream(tr.ToTracedContext(), rws, dest, originProxy, &logger); err != nil {
-			logRequestError(&logger, err)
+			logRequestError(&logger, err, info)
 			return err
 		}
 		return nil
@@ -217,12 +224,12 @@ func (p *Proxy) ProxyTCP(
 	// Parse the destination into a netip.AddrPort
 	dest, err := netip.ParseAddrPort(req.Dest)
 	if err != nil {
-		logRequestError(&logger, err)
+		logRequestError(&logger, err, requestInfo{})
 		return err
 	}
 
 	if err := p.proxyTCPStream(tracedCtx, conn, dest, p.originDialer, &logger); err != nil {
-		logRequestError(&logger, err)
+		logRequestError(&logger, err, requestInfo{})
 		return err
 	}
 
@@ -239,6 +246,7 @@ func (p *Proxy) proxyHTTPRequest(
 	isWebsocket bool,
 	disableChunkedEncoding bool,
 	logger *zerolog.Logger,
+	info requestInfo,
 ) error {
 	// Give the origin request an independently cancellable context. The HTTP/2
 	// transport can otherwise wait for stream cleanup while closing a response
@@ -327,7 +335,7 @@ func (p *Proxy) proxyHTTPRequest(
 	// copy trailers
 	copyTrailers(w, resp)
 
-	logOriginHTTPResponse(logger, resp)
+	logOriginHTTPResponse(logger, resp, info)
 	return nil
 }
 
