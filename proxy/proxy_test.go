@@ -493,6 +493,7 @@ func TestProxyHTTPRequestCancelsBeforeClosingHTTP2Response(t *testing.T) {
 			false,
 			false,
 			&log,
+			requestInfo{},
 		)
 	}()
 

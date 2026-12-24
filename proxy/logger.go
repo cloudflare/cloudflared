@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/rs/zerolog"
 
@@ -67,15 +66,15 @@ func logHTTPRequest(logger *zerolog.Logger, r *http.Request) {
 }
 
 // logOriginHTTPResponse logs a Debug message of the origin response.
-func logOriginHTTPResponse(logger *zerolog.Logger, resp *http.Response) {
-	responseByCode.WithLabelValues(strconv.Itoa(resp.StatusCode)).Inc()
+func logOriginHTTPResponse(logger *zerolog.Logger, resp *http.Response, info requestInfo) {
+	requests.countResponse(resp.StatusCode, info)
 	logger.Debug().
 		Int64("content-length", resp.ContentLength).
 		Msgf("%s", resp.Status)
 }
 
 // logRequestError logs an error for the proxied request.
-func logRequestError(logger *zerolog.Logger, err error) {
-	requestErrors.Inc()
+func logRequestError(logger *zerolog.Logger, err error, info requestInfo) {
+	requests.countError(info)
 	logger.Error().Err(err).Send()
 }
