@@ -360,7 +360,7 @@ func buildHTTPRequest(
 	log *zerolog.Logger,
 ) (*tracing.TracedHTTPRequest, error) {
 	metadata := connectRequest.MetadataMap()
-	dest := connectRequest.Dest
+	dest := escapeInvalidPercent(connectRequest.Dest)
 	method := metadata[HTTPMethodKey]
 	host := metadata[HTTPHostKey]
 	isWebsocket := connectRequest.Type == pogs.ConnectionTypeWebsocket
@@ -410,6 +410,55 @@ func buildHTTPRequest(
 	// Check for tracing on request
 	tracedReq := tracing.NewTracedHTTPRequest(req, connIndex, log)
 	return tracedReq, err
+}
+
+// escapeInvalidPercent percent-encodes literal '%' bytes outside the query
+// component that are not followed by two hexadecimal digits. The edge can
+// forward malformed percent escapes in the request path, and http.NewRequest
+// rejects them while parsing the URL, causing the request to fail before it
+// reaches the origin. Valid escapes and the query string are left unchanged.
+func escapeInvalidPercent(dest string) string {
+	const (
+		pathState = iota
+		queryState
+		fragmentState
+	)
+	state := pathState
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(dest); i++ {
+		switch dest[i] {
+		case '?':
+			if state == pathState {
+				state = queryState
+			}
+		case '#':
+			state = fragmentState
+		case '%':
+			if state == queryState {
+				continue
+			}
+			if i+2 < len(dest) && isHexDigit(dest[i+1]) && isHexDigit(dest[i+2]) {
+				i += 2
+				continue
+			}
+			if b.Len() == 0 {
+				b.Grow(len(dest) + 2)
+			}
+			b.WriteString(dest[start:i])
+			b.WriteString("%25")
+			start = i + 1
+		}
+	}
+	if b.Len() == 0 {
+		return dest
+	}
+	b.WriteString(dest[start:])
+	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
 }
 
 func setContentLength(req *http.Request) error {
