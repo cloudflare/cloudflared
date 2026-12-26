@@ -19,7 +19,7 @@ import (
 type DNSResolver interface {
 	// Resolve performs edge discovery for the given region string and returns
 	// the resolved edge regions.
-	Resolve(region string) ([][]*allregions.EdgeAddr, error)
+	Resolve(ctx context.Context, region string) ([][]*allregions.EdgeAddr, error)
 }
 
 // TCPDialer abstracts the TCP + TLS handshake used by HTTP/2 connectivity probes.

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/rs/zerolog"
 )
 
@@ -33,7 +34,7 @@ const (
 )
 
 // SessionCloseErr indicates that the session's Close method was called.
-var SessionCloseErr error = errors.New("flow was closed directly") //nolint:errname
+var SessionCloseErr error = errors.New("flow was closed directly") //nolint:errname,staticcheck // Keep the existing exported name.
 
 // SessionIdleErr is returned when the session was closed because there was no communication
 // in either direction over the session for the timeout period.
@@ -215,6 +216,10 @@ func (s *session) readLoop() {
 		// will cause back-pressure to the kernel buffer if the writes are not fast enough to the edge.
 		err = eyeball.SendUDPSessionDatagram(readBuffer[:DatagramPayloadHeaderLen+n])
 		if err != nil {
+			if _, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
+				s.metrics.DroppedUDPDatagram(eyeball.ID(), DroppedDatagramTooLarge)
+				continue
+			}
 			s.closeSession(err)
 			return
 		}
@@ -311,7 +316,7 @@ func (s *session) waitForCloseCondition(ctx context.Context, closeAfterIdle time
 	connCtx := ctx
 	// Closing the session at the end cancels read so Serve() can return, additionally, it closes the
 	// closeWrite channel which indicates to the write loop to return.
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	if closeAfterIdle == 0 {
 		// Provided that the default caller doesn't specify one
 		closeAfterIdle = defaultCloseIdleAfter

@@ -23,15 +23,13 @@ const (
 	EnableTerminalLog  = false
 	DisableTerminalLog = true
 
-	dirPermMode  = 0744 // rwxr--r--
-	filePermMode = 0644 // rw-r--r--
+	dirPermMode  = 0o744 // rwxr--r--
+	filePermMode = 0o644 // rw-r--r--
 
 	consoleTimeFormat = time.RFC3339
 )
 
-var (
-	ManagementLogger *management.Logger
-)
+var ManagementLogger *management.Logger
 
 func init() {
 	zerolog.TimeFieldFormat = time.RFC3339
@@ -232,8 +230,7 @@ func createFileWriter(config FileConfig) (io.Writer, error) {
 
 func createDirFile(config FileConfig) (io.Writer, error) {
 	if config.Dirname != "" {
-		err := os.MkdirAll(config.Dirname, dirPermMode)
-
+		err := os.MkdirAll(config.Dirname, dirPermMode) // nolint: gosec // the dirPermMode is <= 750
 		if err != nil {
 			return nil, fmt.Errorf("unable to create directories for new logfile: %s", err)
 		}
@@ -252,7 +249,7 @@ func createDirFile(config FileConfig) (io.Writer, error) {
 
 func createRollingLogger(config RollingConfig) (io.Writer, error) {
 	rotatingFileInit.once.Do(func() {
-		if err := os.MkdirAll(config.Dirname, dirPermMode); err != nil {
+		if err := os.MkdirAll(config.Dirname, dirPermMode); err != nil { // nolint: gosec // the dirPermMode is <= 750
 			rotatingFileInit.creationError = err
 			return
 		}

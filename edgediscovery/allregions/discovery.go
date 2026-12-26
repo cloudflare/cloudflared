@@ -30,8 +30,8 @@ const (
 
 // Redeclare network functions so they can be overridden in tests.
 var (
-	netLookupSRV = net.LookupSRV
-	netLookupIP  = net.LookupIP
+	netLookupSRV = net.DefaultResolver.LookupSRV
+	netLookupIP  = net.DefaultResolver.LookupIPAddr
 )
 
 // ConfigIPVersion is the selection of IP versions from config
@@ -83,7 +83,7 @@ type EdgeAddr struct {
 	IPVersion EdgeIPVersion
 }
 
-// If the call to net.LookupSRV fails, try to fall back to DoT from Cloudflare directly.
+// If the default resolver fails to look up the SRV records, fall back to Cloudflare DoT.
 //
 // Note: Instead of DoT, we could also have used DoH. Either of these:
 //   - directly via the JSON API (https://1.1.1.1/dns-query?ct=application/dns-json&name=_origintunneld._tcp.argotunnel.com&type=srv)
@@ -108,17 +108,23 @@ var friendlyDNSErrorLines = []string{
 	`     https://developers.cloudflare.com/1.1.1.1/setting-up-1.1.1.1/`,
 }
 
-// EdgeDiscovery implements HA service discovery lookup.
-func EdgeDiscovery(log *zerolog.Logger, srvService string) ([][]*EdgeAddr, error) {
+// EdgeDiscovery looks up edge SRV records and resolves their targets within ctx.
+func EdgeDiscovery(ctx context.Context, log *zerolog.Logger, srvService string) ([][]*EdgeAddr, error) {
 	logger := log.With().Int(management.EventTypeKey, int(management.Cloudflared)).Logger()
 	logger.Debug().
 		Int(management.EventTypeKey, int(management.Cloudflared)).
 		Str("domain", "_"+srvService+"._"+srvProto+"."+srvName).
 		Msg("edge discovery: looking up edge SRV record")
 
-	_, addrs, err := netLookupSRV(srvService, srvProto, srvName)
+	_, addrs, err := netLookupSRV(ctx, srvService, srvProto, srvName)
 	if err != nil {
-		_, fallbackAddrs, fallbackErr := fallbackLookupSRV(srvService, srvProto, srvName)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, fallbackAddrs, fallbackErr := fallbackLookupSRV(ctx, srvService, srvProto, srvName)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if fallbackErr != nil || len(fallbackAddrs) == 0 {
 			// use the original DNS error `err` in messages, not `fallbackErr`
 			logger.Err(err).Msg("edge discovery: error looking up Cloudflare edge IPs: the DNS query failed")
@@ -133,7 +139,7 @@ func EdgeDiscovery(log *zerolog.Logger, srvService string) ([][]*EdgeAddr, error
 
 	var resolvedAddrPerCNAME [][]*EdgeAddr
 	for _, addr := range addrs {
-		edgeAddrs, err := resolveSRV(addr)
+		edgeAddrs, err := resolveSRV(ctx, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +156,7 @@ func EdgeDiscovery(log *zerolog.Logger, srvService string) ([][]*EdgeAddr, error
 	return resolvedAddrPerCNAME, nil
 }
 
-func lookupSRVWithDOT(srvService string, srvProto string, srvName string) (cname string, addrs []*net.SRV, err error) {
+func lookupSRVWithDOT(ctx context.Context, srvService string, srvProto string, srvName string) (cname string, addrs []*net.SRV, err error) {
 	// Inspiration: https://github.com/artyom/dot/blob/master/dot.go
 	r := &net.Resolver{
 		PreferGo: true,
@@ -164,13 +170,13 @@ func lookupSRVWithDOT(srvService string, srvProto string, srvName string) (cname
 			return tls.Client(conn, tlsConfig), nil
 		},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dotTimeout)
+	ctx, cancel := context.WithTimeout(ctx, dotTimeout)
 	defer cancel()
 	return r.LookupSRV(ctx, srvService, srvProto, srvName)
 }
 
-func resolveSRV(srv *net.SRV) ([]*EdgeAddr, error) {
-	ips, err := netLookupIP(srv.Target)
+func resolveSRV(ctx context.Context, srv *net.SRV) ([]*EdgeAddr, error) {
+	ips, err := netLookupIP(ctx, srv.Target)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Couldn't resolve SRV record %v", srv)
 	}
@@ -178,22 +184,22 @@ func resolveSRV(srv *net.SRV) ([]*EdgeAddr, error) {
 		return nil, fmt.Errorf("SRV record %v had no IPs", srv)
 	}
 	addrs := make([]*EdgeAddr, len(ips))
-	for i, ip := range ips {
+	for i, addr := range ips {
 		version := V6
-		if ip.To4() != nil {
+		if addr.IP.To4() != nil {
 			version = V4
 		}
 		addrs[i] = &EdgeAddr{
-			TCP:       &net.TCPAddr{IP: ip, Port: int(srv.Port)},
-			UDP:       &net.UDPAddr{IP: ip, Port: int(srv.Port)},
+			TCP:       &net.TCPAddr{IP: addr.IP, Port: int(srv.Port)},
+			UDP:       &net.UDPAddr{IP: addr.IP, Port: int(srv.Port)},
 			IPVersion: version,
 		}
 	}
 	return addrs, nil
 }
 
-// ResolveAddrs resolves TCP address given a list of addresses. Address can be a hostname, however, it will return at most one
-// of the hostname's IP addresses.
+// ResolveAddrs resolves explicit edge addresses to one TCP and one UDP endpoint
+// per input, skipping addresses that fail to resolve.
 func ResolveAddrs(addrs []string, log *zerolog.Logger) (resolved []*EdgeAddr) {
 	for _, addr := range addrs {
 		tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
@@ -213,11 +219,7 @@ func ResolveAddrs(addrs []string, log *zerolog.Logger) (resolved []*EdgeAddr) {
 		if udpAddr.IP.To4() != nil {
 			version = V4
 		}
-		resolved = append(resolved, &EdgeAddr{
-			TCP:       tcpAddr,
-			UDP:       udpAddr,
-			IPVersion: version,
-		})
+		resolved = append(resolved, &EdgeAddr{TCP: tcpAddr, UDP: udpAddr, IPVersion: version})
 	}
 	return
 }

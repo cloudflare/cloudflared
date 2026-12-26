@@ -5,7 +5,12 @@ include:
 ### Sync master branch with Github ###
 ######################################
 push-github:
-  stage: sync
+  # Runs in pre-build so it can depend on ci-image-get-image-ref, which
+  # provides $BUILD_IMAGE (includes git and openssh-client).
+  stage: pre-build
+  image: $BUILD_IMAGE
+  needs:
+    - ci-image-get-image-ref
   rules:
     - !reference [.default-rules, run-on-master]
   script:

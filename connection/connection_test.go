@@ -3,6 +3,7 @@ package connection
 import (
 	"context"
 	"crypto/rand"
+	gojson "encoding/json"
 	"fmt"
 	"io"
 	"math/big"
@@ -254,5 +255,88 @@ func TestShouldFlushHeaders(t *testing.T) {
 		}
 
 		require.Equal(t, test.shouldFlush, shouldFlush(headers))
+	}
+}
+
+func TestUnmarshalTunnelEndpoint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		longFormJSON  string
+		shortFormJSON string
+		wantEndpoint  string
+		wantErr       bool
+	}{
+		{
+			name:          "missing endpoint",
+			longFormJSON:  `{}`,
+			shortFormJSON: `{}`,
+		},
+		{
+			name:          "empty endpoint",
+			longFormJSON:  `{"Endpoint":""}`,
+			shortFormJSON: `{"e":""}`,
+		},
+		{
+			name:          "lowercase endpoint",
+			longFormJSON:  `{"Endpoint":"fed"}`,
+			shortFormJSON: `{"e":"fed"}`,
+			wantEndpoint:  "fed",
+		},
+		{
+			name:          "uppercase endpoint",
+			longFormJSON:  `{"Endpoint":"FED"}`,
+			shortFormJSON: `{"e":"FED"}`,
+			wantEndpoint:  "fed",
+		},
+		{
+			name:          "mixed case endpoint",
+			longFormJSON:  `{"Endpoint":"FeD"}`,
+			shortFormJSON: `{"e":"FeD"}`,
+			wantEndpoint:  "fed",
+		},
+		{
+			name:          "escaped endpoint key",
+			longFormJSON:  `{"\u0045ndpoint":"FED"}`,
+			shortFormJSON: `{"\u0065":"FED"}`,
+			wantEndpoint:  "fed",
+		},
+		{
+			name:          "invalid endpoint type",
+			longFormJSON:  `{"Endpoint":42}`,
+			shortFormJSON: `{"e":42}`,
+			wantErr:       true,
+		},
+		{
+			name:          "malformed JSON",
+			longFormJSON:  `{`,
+			shortFormJSON: `{`,
+			wantErr:       true,
+		},
+		{
+			name:    "empty JSON input",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var credentials Credentials
+			credentialsErr := gojson.Unmarshal([]byte(tt.longFormJSON), &credentials)
+			var token TunnelToken
+			tokenErr := gojson.Unmarshal([]byte(tt.shortFormJSON), &token)
+
+			if tt.wantErr {
+				require.Error(t, credentialsErr)
+				require.Error(t, tokenErr)
+				return
+			}
+			require.NoError(t, credentialsErr)
+			require.NoError(t, tokenErr)
+			require.Equal(t, tt.wantEndpoint, credentials.Endpoint)
+			require.Equal(t, tt.wantEndpoint, token.Endpoint)
+		})
 	}
 }
