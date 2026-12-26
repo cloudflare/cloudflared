@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,6 +61,28 @@ func TestDownloadStalledBodyFails(t *testing.T) {
 	err := download(ts.URL+"/download", target, false, testStallTimeout)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "stalled")
+}
+
+// TestDownloadGzipStalledBeforeBodyFails checks that a compressed download whose server sends response
+// headers but no body bytes is aborted after the stall timeout with the stall error, and that the
+// original cancellation cause is still reachable with errors.Is.
+func TestDownloadGzipStalledBeforeBodyFails(t *testing.T) {
+	t.Parallel()
+
+	block := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-block
+	}))
+	defer ts.Close()
+	defer close(block)
+
+	target := filepath.Join(t.TempDir(), "cloudflared.new")
+	err := download(ts.URL+"/download.tgz", target, true, testStallTimeout)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "stalled")
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestDownloadNoResponseFails checks that a server which sends no response headers is aborted after

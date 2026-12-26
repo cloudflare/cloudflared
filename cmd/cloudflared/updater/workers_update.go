@@ -187,6 +187,9 @@ func download(url, filepath string, isCompressed bool, timeout time.Duration) er
 		// first the gzip reader
 		gr, err := gzip.NewReader(r)
 		if err != nil {
+			if ctx.Err() != nil {
+				return stalledError(err, timeout)
+			}
 			return err
 		}
 		defer gr.Close()
