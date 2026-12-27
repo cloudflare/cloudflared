@@ -75,6 +75,7 @@ func (s *sessionManager) RegisterSession(request *UDPSessionRegistrationDatagram
 	// Attempt to bind the UDP socket for the new session
 	origin, err := s.originDialer.DialUDP(request.Dest)
 	if err != nil {
+		s.limiter.Release()
 		return nil, err
 	}
 	// Create and insert the new session in the map

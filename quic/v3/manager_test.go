@@ -2,6 +2,7 @@ package v3_test
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -126,3 +127,26 @@ func TestRegisterSessionRateLimit(t *testing.T) {
 	_, err := manager.RegisterSession(&request, &noopEyeball{})
 	require.ErrorIs(t, err, v3.ErrSessionRegistrationRateLimited)
 }
+
+// A flow whose socket can't be opened must give its slot back, or failed dials alone use up the limit for good.
+func TestRegisterSessionDialFailureReleasesFlow(t *testing.T) {
+	t.Parallel()
+
+	log := zerolog.Nop()
+	manager := v3.NewSessionManager(&noopMetrics{}, &log, failingDialer{}, cfdflow.NewLimiter(1))
+
+	request := v3.UDPSessionRegistrationDatagram{
+		RequestID: testRequestID,
+		Dest:      netip.MustParseAddrPort("127.0.0.1:5000"),
+	}
+	for range 2 {
+		_, err := manager.RegisterSession(&request, &noopEyeball{})
+		require.ErrorIs(t, err, errDial)
+	}
+}
+
+var errDial = errors.New("network is unreachable")
+
+type failingDialer struct{}
+
+func (failingDialer) DialUDP(netip.AddrPort) (net.Conn, error) { return nil, errDial }
