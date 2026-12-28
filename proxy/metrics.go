@@ -10,37 +10,12 @@ import (
 // (tunnel) as subsystem to keep them consistent with the previous qualifier.
 
 var (
-	totalRequests = prometheus.NewCounter(
-		prometheus.CounterOpts{
-			Namespace: connection.MetricsNamespace,
-			Subsystem: connection.TunnelSubsystem,
-			Name:      "total_requests",
-			Help:      "Amount of requests proxied through all the tunnels",
-		},
-	)
 	concurrentRequests = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: connection.MetricsNamespace,
 			Subsystem: connection.TunnelSubsystem,
 			Name:      "concurrent_requests_per_tunnel",
 			Help:      "Concurrent requests proxied through each tunnel",
-		},
-	)
-	responseByCode = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: connection.MetricsNamespace,
-			Subsystem: connection.TunnelSubsystem,
-			Name:      "response_by_code",
-			Help:      "Count of responses by HTTP status code",
-		},
-		[]string{"status_code"},
-	)
-	requestErrors = prometheus.NewCounter(
-		prometheus.CounterOpts{
-			Namespace: connection.MetricsNamespace,
-			Subsystem: connection.TunnelSubsystem,
-			Name:      "request_errors",
-			Help:      "Count of error proxying to origin",
 		},
 	)
 	activeTCPSessions = prometheus.NewGauge(
@@ -80,10 +55,7 @@ var (
 
 func init() {
 	prometheus.MustRegister(
-		totalRequests,
 		concurrentRequests,
-		responseByCode,
-		requestErrors,
 		activeTCPSessions,
 		totalTCPSessions,
 		connectLatency,
@@ -91,8 +63,7 @@ func init() {
 	)
 }
 
-func incrementRequests() {
-	totalRequests.Inc()
+func incrementConcurrentRequests() {
 	concurrentRequests.Inc()
 }
 
@@ -101,7 +72,8 @@ func decrementConcurrentRequests() {
 }
 
 func incrementTCPRequests() {
-	incrementRequests()
+	requests.countRequest(requestInfo{})
+	incrementConcurrentRequests()
 	totalTCPSessions.Inc()
 	activeTCPSessions.Inc()
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/mitchellh/go-homedir"
 	"github.com/pkg/errors"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 	"github.com/urfave/cli/v2"
 	"github.com/urfave/cli/v2/altsrc"
@@ -35,6 +36,7 @@ import (
 	"github.com/cloudflare/cloudflared/management"
 	"github.com/cloudflare/cloudflared/metrics"
 	"github.com/cloudflare/cloudflared/orchestration"
+	"github.com/cloudflare/cloudflared/proxy"
 	"github.com/cloudflare/cloudflared/signal"
 	"github.com/cloudflare/cloudflared/supervisor"
 	"github.com/cloudflare/cloudflared/tlsconfig"
@@ -77,6 +79,7 @@ var (
 		cfdflags.NoAutoUpdate,
 		cfdflags.NoPrechecks,
 		cfdflags.Metrics,
+		cfdflags.MetricsLabels,
 		"pidfile",
 		"url",
 		"hello-world",
@@ -403,6 +406,10 @@ func StartServer(
 
 	if namedTunnel == nil {
 		return fmt.Errorf("namedTunnel is nil")
+	}
+
+	if err := proxy.RegisterRequestMetrics(prometheus.DefaultRegisterer, c.StringSlice(cfdflags.MetricsLabels)); err != nil {
+		return errors.Wrapf(err, "invalid --%s", cfdflags.MetricsLabels)
 	}
 
 	observer := connection.NewObserver(log)
@@ -899,6 +906,15 @@ and virtualized host network stacks from each other`,
 				metrics.GetMetricsKnownAddresses(metrics.Runtime),
 			),
 			EnvVars: []string{"TUNNEL_METRICS"},
+			Hidden:  shouldHide,
+		}),
+		altsrc.NewStringSliceFlag(&cli.StringSliceFlag{
+			Name: cfdflags.MetricsLabels,
+			Usage: `Comma-separated list of labels to add to the metrics. request.hostname, request.method and request.protocol
+apply to total_requests and request_errors. response.hostname applies to response_by_code. The hostname is the one
+written in the matched ingress rule, or * for the fallback rule. The method is OTHER if HTTP does not define it. The
+protocol is http, grpc, websocket or tcp.`,
+			EnvVars: []string{"TUNNEL_METRICS_LABELS"},
 			Hidden:  shouldHide,
 		}),
 		altsrc.NewStringFlag(&cli.StringFlag{

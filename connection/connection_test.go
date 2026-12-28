@@ -239,6 +239,14 @@ func TestShouldFlushHeaders(t *testing.T) {
 			shouldFlush: true,
 		},
 		{
+			headers:     map[string]string{contentTypeHeader: "Text/Event-Stream; charset=UTF-8", contentLengthHeader: "1"},
+			shouldFlush: true,
+		},
+		{
+			headers:     map[string]string{contentTypeHeader: "text", contentLengthHeader: "1"},
+			shouldFlush: false,
+		},
+		{
 			headers:     map[string]string{contentTypeHeader: "application/json"},
 			shouldFlush: true,
 		},

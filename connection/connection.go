@@ -342,12 +342,20 @@ func shouldFlush(headers http.Header) bool {
 			return true
 		}
 	}
-	if contentType := headers.Get(contentTypeHeader); contentType != "" {
-		contentType = strings.ToLower(contentType)
-		for _, c := range flushableContentTypes {
-			if strings.HasPrefix(contentType, c) {
-				return true
-			}
+	return hasContentType(headers, flushableContentTypes...)
+}
+
+// IsGRPC reports whether the headers have a gRPC content type, which includes gRPC-Web.
+func IsGRPC(headers http.Header) bool {
+	return hasContentType(headers, grpcContentType)
+}
+
+// hasContentType reports whether the content type starts with any of the given types, ignoring case.
+func hasContentType(headers http.Header, contentTypes ...string) bool {
+	contentType := headers.Get(contentTypeHeader)
+	for _, c := range contentTypes {
+		if len(contentType) >= len(c) && strings.EqualFold(contentType[:len(c)], c) {
+			return true
 		}
 	}
 	return false

@@ -161,6 +161,9 @@ const (
 	// Metrics is the command line flag to define the address of the metrics server
 	Metrics = "metrics"
 
+	// MetricsLabels is the command line flag to add optional labels to the metrics
+	MetricsLabels = "metrics-labels"
+
 	// MetricsUpdateFreq is the command line flag to define how frequently tunnel metrics are updated
 	MetricsUpdateFreq = "metrics-update-freq"
 
