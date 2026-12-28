@@ -148,6 +148,45 @@ func TestSessionRegistration_MarshalBinary(t *testing.T) {
 	})
 }
 
+func TestSessionRegistration_UnmarshalTruncated(t *testing.T) {
+	t.Parallel()
+
+	ipv6Truncated := make([]byte, 37)
+	ipv6Truncated[0] = byte(v3.UDPSessionRegistrationType)
+	ipv6Truncated[1] = 0b0000_0001 // IPv6 flag
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{
+			name: "only type byte",
+			data: []byte{byte(v3.UDPSessionRegistrationType)},
+		},
+		{
+			name: "truncated before request ID",
+			data: make([]byte, 10),
+		},
+		{
+			name: "truncated IPv4 address",
+			data: make([]byte, 25),
+		},
+		{
+			name: "truncated IPv6 address",
+			data: ipv6Truncated,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			unmarshaled := v3.UDPSessionRegistrationDatagram{}
+			err := unmarshaled.UnmarshalBinary(tt.data)
+			require.ErrorIs(t, err, v3.ErrDatagramPayloadInvalidSize)
+		})
+	}
+}
+
 func TestTypeUnmarshalErrors(t *testing.T) {
 	t.Run("invalid length", func(t *testing.T) {
 		d1 := v3.UDPSessionRegistrationDatagram{}
