@@ -897,6 +897,81 @@ func TestBuildHTTPRequest(t *testing.T) {
 	}
 }
 
+func TestBuildHTTPRequestEscapesInvalidPercent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		dest            string
+		wantEscapedPath string
+		wantRawQuery    string
+		wantFragment    string
+	}{
+		{
+			name:            "lone percent in path",
+			dest:            "http://test.com/%",
+			wantEscapedPath: "/%25",
+		},
+		{
+			name:            "incomplete escape in path",
+			dest:            "http://test.com/%2",
+			wantEscapedPath: "/%252",
+		},
+		{
+			name:            "non-hex escape in path",
+			dest:            "http://test.com/foo%zz",
+			wantEscapedPath: "/foo%25zz",
+		},
+		{
+			name:            "truncated multi-byte escape in path",
+			dest:            "http://test.com/%E0%A4%A",
+			wantEscapedPath: "/%E0%A4%25A",
+		},
+		{
+			name:            "valid escapes preserved",
+			dest:            "http://test.com/%25/%2F/%FF",
+			wantEscapedPath: "/%25/%2F/%FF",
+		},
+		{
+			name:            "relative path",
+			dest:            "/foo%",
+			wantEscapedPath: "/foo%25",
+		},
+		{
+			name:            "malformed query preserved",
+			dest:            "http://test.com/a%?q=%zz&x=%2&ok=%25",
+			wantEscapedPath: "/a%25",
+			wantRawQuery:    "q=%zz&x=%2&ok=%25",
+		},
+		{
+			name:            "malformed fragment escaped",
+			dest:            "http://test.com/a%#frag%",
+			wantEscapedPath: "/a%25",
+			wantFragment:    "frag%25",
+		},
+	}
+
+	log := zerolog.Nop()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			req, err := buildHTTPRequest(t.Context(), &pogs.ConnectRequest{
+				Type: pogs.ConnectionTypeHTTP,
+				Dest: test.dest,
+				Metadata: []pogs.Metadata{
+					{Key: HTTPMethodKey, Val: http.MethodGet},
+					{Key: HTTPHostKey, Val: "cf.host"},
+				},
+			}, io.NopCloser(&bytes.Buffer{}), 0, &log)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantEscapedPath, req.URL.EscapedPath())
+			assert.Equal(t, test.wantRawQuery, req.URL.RawQuery)
+			assert.Equal(t, test.wantFragment, req.URL.EscapedFragment())
+		})
+	}
+}
+
 func TestBuildHTTPRequestClosesBodylessStream(t *testing.T) {
 	t.Parallel()
 
