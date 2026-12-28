@@ -594,7 +594,7 @@ func GetOrgTokenIfExists(authDomain string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	token, err := getTokenIfExists(path)
+	raw, token, err := getTokenIfExists(path)
 	if err != nil {
 		return "", err
 	}
@@ -608,7 +608,7 @@ func GetOrgTokenIfExists(authDomain string) (string, error) {
 		err := os.Remove(path)
 		return "", err
 	}
-	return token.CompactSerialize()
+	return raw, nil
 }
 
 func GetAppTokenIfExists(appInfo *AppInfo) (string, error) {
@@ -616,7 +616,7 @@ func GetAppTokenIfExists(appInfo *AppInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	token, err := getTokenIfExists(path)
+	raw, token, err := getTokenIfExists(path)
 	if err != nil {
 		return "", err
 	}
@@ -637,20 +637,21 @@ func GetAppTokenIfExists(appInfo *AppInfo) (string, error) {
 		return "", fmt.Errorf("cached token audience does not include expected application audience %q", appInfo.AppAUD)
 	}
 
-	return token.CompactSerialize()
+	return raw, nil
 }
 
 // GetTokenIfExists will return the token from local storage if it exists and not expired
-func getTokenIfExists(path string) (*jose.JSONWebSignature, error) {
+func getTokenIfExists(path string) (string, *jose.JSONWebSignature, error) {
 	content, err := os.ReadFile(path) // nolint: gosec
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	token, err := jose.ParseSigned(string(content), signatureAlgs)
+	raw := strings.TrimSpace(string(content))
+	token, err := jose.ParseSigned(raw, signatureAlgs)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return token, nil
+	return raw, token, nil
 }
 
 // RemoveTokenIfExists removes the a token from local storage if it exists
