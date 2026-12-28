@@ -174,6 +174,11 @@ func stripPathParameters(p string) string {
 }
 
 func matchHost(ruleHost, reqHost string) bool {
+	// A trailing dot only marks a name as fully qualified, so
+	// "example.com." and "example.com" are the same host.
+	ruleHost = strings.TrimSuffix(ruleHost, ".")
+	reqHost = strings.TrimSuffix(reqHost, ".")
+
 	if ruleHost == reqHost {
 		return true
 	}
