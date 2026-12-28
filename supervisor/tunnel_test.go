@@ -595,6 +595,10 @@ func TestStartFirstTunnelRetryLoop(t *testing.T) {
 		Cause:     errors.New("invalid registration"),
 		Permanent: true,
 	}}
+	registrationTimeout := &connection.ControlStreamError{Cause: connection.ServerRegisterTunnelError{
+		Cause:     context.DeadlineExceeded,
+		Permanent: false,
+	}}
 
 	tests := []struct {
 		name          string
@@ -611,6 +615,12 @@ func TestStartFirstTunnelRetryLoop(t *testing.T) {
 		{
 			name:          "retryable registration error keeps looping",
 			errs:          []error{retryableRegistration},
+			wantMinCalls:  2,
+			wantExactCall: 2,
+		},
+		{
+			name:          "registration timeout error keeps looping",
+			errs:          []error{registrationTimeout},
 			wantMinCalls:  2,
 			wantExactCall: 2,
 		},
