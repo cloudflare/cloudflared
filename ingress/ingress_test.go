@@ -709,11 +709,52 @@ func TestFindMatchingRule(t *testing.T) {
 			path:          "/",
 			wantRuleIndex: 2,
 		},
+		{
+			host:          "TUNNEL-A.EXAMPLE.COM",
+			path:          "/",
+			wantRuleIndex: 0,
+		},
+		{
+			host:          "Tunnel-B.Example.Com:443",
+			path:          "/health",
+			wantRuleIndex: 1,
+		},
 	}
 
 	for _, test := range tests {
 		_, ruleIndex := ingress.FindMatchingRule(test.host, &url.URL{Path: test.path})
 		assert.Equal(t, test.wantRuleIndex, ruleIndex, "Expect host=%s, path=%s to match rule %d, got %d", test.host, test.path, test.wantRuleIndex, ruleIndex)
+	}
+}
+
+func TestFindMatchingRuleCaseInsensitiveAccessBypass(t *testing.T) {
+	t.Parallel()
+
+	ing := Ingress{
+		Rules: []Rule{
+			{
+				Hostname: "admin.example.com",
+				Config: OriginRequestConfig{
+					Access: config.AccessConfig{Required: true},
+				},
+			},
+			{
+				Hostname: "*.example.com",
+			},
+			{
+				Hostname: "*",
+			},
+		},
+	}
+
+	for _, host := range []string{
+		"admin.example.com",
+		"ADMIN.EXAMPLE.COM",
+		"Admin.Example.Com:443",
+	} {
+		rule, ruleIndex := ing.FindMatchingRule(host, &url.URL{Path: "/secret"})
+		assert.Equal(t, 0, ruleIndex, "host=%s should match Access-protected rule 0", host)
+		assert.True(t, rule.Config.Access.Required, "host=%s should require Access", host)
 	}
 }
 
