@@ -28,7 +28,7 @@ var (
 func TestDisableDiagnosticRoutes(t *testing.T) {
 	mgmt := New("management.argotunnel.com", false, "1.1.1.1:80", uuid.Nil, "", &noopLogger, nil)
 	for _, path := range []string{"/metrics", "/debug/pprof/goroutine", "/debug/pprof/heap"} {
-		t.Run(strings.Replace(path, "/", "_", -1), func(t *testing.T) {
+		t.Run(strings.ReplaceAll(path, "/", "_"), func(t *testing.T) {
 			req := httptest.NewRequest("GET", managementHostname+path+"?access_token="+validToken, nil)
 			recorder := httptest.NewRecorder()
 			mgmt.ServeHTTP(recorder, req)
@@ -45,11 +45,11 @@ func TestReadEventsLoop(t *testing.T) {
 	client, server := test.WSPipe(nil, nil)
 	client.CloseRead(context.Background())
 	defer func() {
-		client.Close(websocket.StatusInternalError, "")
+		_ = client.Close(websocket.StatusInternalError, "")
 	}()
 	go func() {
 		err := WriteEvent(client, context.Background(), &sentEvent)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 	}()
 	m := ManagementService{
 		log: &noopLogger,
@@ -58,7 +58,7 @@ func TestReadEventsLoop(t *testing.T) {
 	go m.readEvents(server, context.Background(), events)
 	event := <-events
 	require.Equal(t, sentEvent.Type, event.Type)
-	server.Close(websocket.StatusInternalError, "")
+	_ = server.Close(websocket.StatusInternalError, "")
 }
 
 func TestReadEventsLoop_ContextCancelled(t *testing.T) {
@@ -66,7 +66,7 @@ func TestReadEventsLoop_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	client.CloseRead(ctx)
 	defer func() {
-		client.Close(websocket.StatusInternalError, "")
+		_ = client.Close(websocket.StatusInternalError, "")
 	}()
 	m := ManagementService{
 		log: &noopLogger,
@@ -78,7 +78,7 @@ func TestReadEventsLoop_ContextCancelled(t *testing.T) {
 	}()
 	// Want to make sure this function returns when context is cancelled
 	m.readEvents(server, ctx, events)
-	server.Close(websocket.StatusInternalError, "")
+	_ = server.Close(websocket.StatusInternalError, "")
 }
 
 func TestCanStartStream_NoSessions(t *testing.T) {

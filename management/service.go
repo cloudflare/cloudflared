@@ -129,7 +129,9 @@ func (m *ManagementService) getHostDetails(w http.ResponseWriter, r *http.Reques
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
-	json.NewEncoder(w).Encode(getHostDetailsResponse)
+	if err := json.NewEncoder(w).Encode(getHostDetailsResponse); err != nil {
+		m.log.Debug().Err(err).Msg("unable to write host details")
+	}
 }
 
 func (m *ManagementService) getLabel() string {
@@ -152,7 +154,7 @@ func getPrivateIP(addr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	localAddr := conn.LocalAddr().String()
 	host, _, err := net.SplitHostPort(localAddr)
 	return host, err
@@ -236,17 +238,6 @@ func (m *ManagementService) canStartStream(session *session) bool {
 	return true
 }
 
-// parseFilters will check the ClientEvent for start_streaming and assign filters if provided to the session
-func (m *ManagementService) parseFilters(c *websocket.Conn, event *ClientEvent, session *session) bool {
-	// Expect the first incoming request
-	startEvent, ok := IntoClientEvent[EventStartStreaming](event, StartStreaming)
-	if !ok {
-		return false
-	}
-	session.Filters(startEvent.Filters)
-	return true
-}
-
 // Management Streaming Logs accept handler
 func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -259,7 +250,7 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Make sure the connection is closed if other go routines fail to close the connection after completing.
-	defer c.Close(websocket.StatusInternalError, "")
+	defer func() { _ = c.Close(websocket.StatusInternalError, "") }()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	events := make(chan *ClientEvent)
@@ -291,7 +282,7 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			m.log.Debug().Msgf("management logs: context cancelled")
-			c.Close(websocket.StatusNormalClosure, "context closed")
+			_ = c.Close(websocket.StatusNormalClosure, "context closed")
 			return
 		case event := <-events:
 			switch event.Type {
@@ -300,7 +291,7 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				// Expect the first incoming request
 				startEvent, ok := IntoClientEvent[EventStartStreaming](event, StartStreaming)
 				if !ok {
-					m.log.Warn().Msgf("expected start_streaming as first recieved event")
+					m.log.Warn().Msgf("expected start_streaming as first received event")
 					m.log.Err(c.Close(StatusInvalidCommand, reasonInvalidCommand)).Send()
 					return
 				}
@@ -330,9 +321,9 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
-			go c.Ping(ctx)
+			go func() { _ = c.Ping(ctx) }()
 		case <-idle.C:
-			c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded)
+			_ = c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded)
 			return
 		}
 	}
