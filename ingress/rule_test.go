@@ -168,6 +168,46 @@ func Test_rule_matches(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "Exact hostname matches uppercase request host",
+			rule: Rule{
+				Hostname: "example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://EXAMPLE.COM"),
+			},
+			want: true,
+		},
+		{
+			name: "Mixed-case rule hostname matches lowercase request host",
+			rule: Rule{
+				Hostname: "Admin.Example.COM",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://admin.example.com"),
+			},
+			want: true,
+		},
+		{
+			name: "Wildcard hostname matches mixed-case request host",
+			rule: Rule{
+				Hostname: "*.Example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://SUB.EXAMPLE.COM"),
+			},
+			want: true,
+		},
+		{
+			name: "Unicode Kelvin sign does not fold to ASCII k",
+			rule: Rule{
+				Hostname: "k.example.com",
+			},
+			args: args{
+				requestURL: MustParseURL(t, "https://\u212a.example.com"),
+			},
+			want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

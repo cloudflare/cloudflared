@@ -173,7 +173,34 @@ func stripPathParameters(p string) string {
 	return strings.Join(segments, "/")
 }
 
+// toLowerASCII lowercases only ASCII A-Z bytes so DNS hostname comparisons are
+// case-insensitive per RFC 4343 / RFC 9110 without Unicode case-folding edge
+// cases (such as Kelvin sign U+212A folding to 'k').
+func toLowerASCII(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	b := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b)
+}
+
 func matchHost(ruleHost, reqHost string) bool {
+	ruleHost = toLowerASCII(ruleHost)
+	reqHost = toLowerASCII(reqHost)
 	if ruleHost == reqHost {
 		return true
 	}
