@@ -2,10 +2,12 @@ package management
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,4 +143,117 @@ func TestCanStartStream_ExistingSessionSameActor(t *testing.T) {
 	// session1 is removed and stopped
 	assert.Equal(t, 0, m.logger.ActiveSessions())
 	assert.False(t, session1.Active())
+}
+
+// countingContext counts how often a loop looks at the context, which is once per round for a select.
+type countingContext struct {
+	context.Context
+	rounds atomic.Int64
+}
+
+func (c *countingContext) Done() <-chan struct{} {
+	c.rounds.Add(1)
+	return c.Context.Done()
+}
+
+// Validate that an idle stream waits for the next log event instead of using a full CPU core
+func TestStreamLogs_WaitsWhenIdle(t *testing.T) {
+	t.Parallel()
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := &countingContext{Context: parent}
+	m := ManagementService{log: &noopLogger}
+	session := newSession(logWindow, actor{}, cancel)
+	session.active.Store(true)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.streamLogs(nil, ctx, session)
+	}()
+	require.Eventually(t, func() bool { return ctx.rounds.Load() > 0 }, 5*time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, int64(1), ctx.rounds.Load())
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "expected the stream to end with the connection")
+	}
+	assert.False(t, session.Active())
+}
+
+// Validate that log events left over from before a stop aren't sent when the client starts streaming again
+func TestStreamLogs_DropsWhenStopped(t *testing.T) {
+	t.Parallel()
+	client, server := test.WSPipe(nil, nil)
+	server.CloseRead(t.Context())
+	defer func() { _ = client.Close(websocket.StatusInternalError, "") }()
+	m := ManagementService{log: &noopLogger}
+	session := newSession(logWindow, actor{}, func() {})
+	session.Insert(&Log{Message: "before"})
+	go m.streamLogs(server, t.Context(), session)
+	require.Eventually(t, func() bool { return len(session.listener) == 0 }, 5*time.Second, time.Millisecond)
+
+	session.active.Store(true)
+	session.Insert(&Log{Message: "after"})
+	requireLog(t, client, "after")
+}
+
+// Validate that a client can stop and start streaming again on the same connection
+func TestLogs_StopAndStartAgain(t *testing.T) {
+	t.Parallel()
+	logger := &Logger{Log: &noopLogger}
+	mgmt := New("management.argotunnel.com", false, "1.1.1.1:80", uuid.Nil, "", &noopLogger, logger)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The request context of a hijacked connection doesn't end with the test
+		reqCtx, reqCancel := context.WithCancel(r.Context())
+		defer reqCancel()
+		defer context.AfterFunc(ctx, reqCancel)()
+		mgmt.ServeHTTP(w, r.WithContext(reqCtx))
+	}))
+	defer server.Close()
+	client, _, err := websocket.Dial(ctx, server.URL+"/logs?access_token="+validToken, nil) // nolint: bodyclose
+	require.NoError(t, err)
+	defer func() { _ = client.Close(websocket.StatusNormalClosure, "") }()
+
+	start := &EventStartStreaming{ClientEvent: ClientEvent{Type: StartStreaming}}
+	stop := &EventStopStreaming{ClientEvent: ClientEvent{Type: StopStreaming}}
+	requireSessions := func(expected int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return logger.ActiveSessions() == expected }, 5*time.Second, time.Millisecond)
+	}
+
+	// Stopping before starting does nothing
+	require.NoError(t, WriteEvent(client, ctx, stop))
+	for round := range 3 {
+		require.NoError(t, WriteEvent(client, ctx, start))
+		requireSessions(1)
+		for i := range 5 {
+			message := fmt.Sprintf("round %d log %d", round, i)
+			_, err := fmt.Fprintf(logger, `{"level":"info","message":%q}`, message)
+			require.NoError(t, err)
+			requireLog(t, client, message)
+		}
+		// Stopping twice is the same as stopping once
+		require.NoError(t, WriteEvent(client, ctx, stop))
+		require.NoError(t, WriteEvent(client, ctx, stop))
+		requireSessions(0)
+	}
+}
+
+// requireLog reads the next event and expects it to be a single log with the message
+func requireLog(t *testing.T, client *websocket.Conn, message string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	event, err := ReadServerEvent(client, ctx)
+	require.NoError(t, err)
+	logs, ok := IntoServerEvent[EventLog](event, Logs)
+	require.True(t, ok)
+	require.Len(t, logs.Logs, 1)
+	require.Equal(t, message, logs.Logs[0].Message)
 }

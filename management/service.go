@@ -182,14 +182,19 @@ func (m *ManagementService) readEvents(c *websocket.Conn, ctx context.Context, e
 	}
 }
 
-// streamLogs will begin the process of reading from the Session listener and write the log events to the client.
+// streamLogs will begin the process of reading from the Session listener and write the log events to the client. It runs
+// for as long as the connection does, and waits while the session has no log events or isn't streaming.
 func (m *ManagementService) streamLogs(c *websocket.Conn, ctx context.Context, session *session) {
-	for session.Active() {
+	for {
 		select {
 		case <-ctx.Done():
 			session.Stop()
 			return
 		case event := <-session.listener:
+			if !session.Active() {
+				// Drop what was left in the listener when the client stopped streaming
+				continue
+			}
 			err := WriteEvent(c, ctx, &EventLog{
 				ServerEvent: ServerEvent{Type: Logs},
 				Logs:        []*Log{event},
@@ -204,8 +209,6 @@ func (m *ManagementService) streamLogs(c *websocket.Conn, ctx context.Context, s
 				session.Stop()
 				return
 			}
-		default:
-			// No messages to send
 		}
 	}
 }
@@ -282,6 +285,7 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 
 	session := newSession(logWindow, claims.Actor, cancel)
 	defer m.logger.Remove(session)
+	go m.streamLogs(c, ctx, session)
 
 	for {
 		select {
@@ -308,7 +312,6 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				session.Filters(startEvent.Filters)
 				m.logger.Listen(session)
 				m.log.Debug().Msgf("Streaming logs")
-				go m.streamLogs(c, ctx, session)
 				continue
 			case StopStreaming:
 				idle.Reset(idleTimeout)
