@@ -218,7 +218,7 @@ func TestLogs_StopAndStartAgain(t *testing.T) {
 		mgmt.ServeHTTP(w, r.WithContext(reqCtx))
 	}))
 	defer server.Close()
-	client, _, err := websocket.Dial(ctx, server.URL+"/logs?access_token="+validToken, nil) // nolint: bodyclose
+	client, _, err := websocket.Dial(ctx, server.URL+"/logs?access_token="+validToken, nil) // nolint: bodyclose // Dial documents that the body never needs to be closed
 	require.NoError(t, err)
 	defer func() { _ = client.Close(websocket.StatusNormalClosure, "") }()
 

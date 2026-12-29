@@ -249,7 +249,8 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 		m.log.Debug().Msgf("management handshake: %s", err.Error())
 		return
 	}
-	// Make sure the connection is closed if other go routines fail to close the connection after completing.
+	// Make sure the connection is closed if other go routines fail to close the connection after completing. The error
+	// doesn't matter, since most of the time the connection is already closed.
 	defer func() { _ = c.Close(websocket.StatusInternalError, "") }()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -282,7 +283,9 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			m.log.Debug().Msgf("management logs: context cancelled")
-			_ = c.Close(websocket.StatusNormalClosure, "context closed")
+			if err := c.Close(websocket.StatusNormalClosure, "context closed"); err != nil {
+				m.log.Debug().Err(err).Msg("management logs: unable to close the connection after the context was cancelled")
+			}
 			return
 		case event := <-events:
 			switch event.Type {
@@ -321,9 +324,15 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
-			go func() { _ = c.Ping(ctx) }()
+			go func() {
+				if err := c.Ping(ctx); err != nil {
+					m.log.Debug().Err(err).Msg("management logs: heartbeat ping failed")
+				}
+			}()
 		case <-idle.C:
-			_ = c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded)
+			if err := c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded); err != nil {
+				m.log.Debug().Err(err).Msg("management logs: unable to close the idle connection")
+			}
 			return
 		}
 	}
