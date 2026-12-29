@@ -193,8 +193,10 @@ func TestStreamLogs_DropsWhenStopped(t *testing.T) {
 	m := ManagementService{log: &noopLogger}
 	session := newSession(logWindow, actor{}, func() {})
 	session.Insert(&Log{Message: "before"})
-	go m.streamLogs(server, t.Context(), session)
-	require.Eventually(t, func() bool { return len(session.listener) == 0 }, 5*time.Second, time.Millisecond)
+	ctx := &countingContext{Context: t.Context()}
+	go m.streamLogs(server, ctx, session)
+	// The second round starts once the first log event was dropped
+	require.Eventually(t, func() bool { return ctx.rounds.Load() > 1 }, 5*time.Second, time.Millisecond)
 
 	session.active.Store(true)
 	session.Insert(&Log{Message: "after"})
