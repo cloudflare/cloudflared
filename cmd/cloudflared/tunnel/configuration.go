@@ -22,6 +22,7 @@ import (
 	"github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
 	"github.com/cloudflare/cloudflared/config"
 	"github.com/cloudflare/cloudflared/connection"
+	"github.com/cloudflare/cloudflared/credentials"
 	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/features"
 	"github.com/cloudflare/cloudflared/ingress"
@@ -212,6 +213,11 @@ func prepareTunnelConfig(
 		resolvedRegion = endpoint
 	}
 
+	tunnelAPIURL := c.String(flags.TunnelAPIURL)
+	if endpoint == credentials.FedEndpoint {
+		tunnelAPIURL = c.String(flags.FedTunnelAPIURL)
+	}
+
 	warpRoutingConfig := ingress.NewWarpRoutingConfig(&cfg.WarpRouting)
 
 	// Setup origin dialer service and virtual services
@@ -253,6 +259,7 @@ func prepareTunnelConfig(
 
 		Retries:                             retries,
 		BootstrapBackoffRetries:             backoffRetries,
+		TunnelAPIURL:                        tunnelAPIURL,
 		RunFromTerminal:                     isRunningFromTerminal(),
 		NamedTunnel:                         namedTunnel,
 		ProtocolSelector:                    protocolSelector,

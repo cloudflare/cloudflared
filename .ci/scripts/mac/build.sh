@@ -13,7 +13,6 @@ then
   exit 1
 fi
 
-go version
 export GO111MODULE=on
 
 # build 'cloudflared-darwin-amd64.tgz'
@@ -35,6 +34,36 @@ PKGNAME="$(pwd)/artifacts/cloudflared-$TARGET_ARCH.pkg"
 mkdir -p ../src/github.com/cloudflare/    
 cp -r . ../src/github.com/cloudflare/cloudflared
 cd ../src/github.com/cloudflare/cloudflared 
+
+# Download the pipeline Go version into a temp dir and patch crypto/tls to stop
+# sending signature_algorithms_cert, fixing TLS 1.3 handshakes with ML-DSA-only
+# origins without relying on the runner's Go. Remove the patch once Go includes the fix.
+# Refs: https://github.com/cloudflare/cloudflared/issues/1827
+#       https://github.com/golang/go/issues/81199
+GO_VERSION="${GO_VERSION:?GO_VERSION must be set}"
+case "$(uname -m)" in
+  arm64) GO_HOST_ARCH="arm64" ;;
+  x86_64) GO_HOST_ARCH="amd64" ;;
+  *)
+    echo "Unsupported macOS host architecture: $(uname -m)"
+    exit 1
+    ;;
+esac
+TMP_BASE="${TMPDIR:-/tmp}"
+PATCHED_GOROOT_DIR=$(mktemp -d "${TMP_BASE%/}/cloudflared-go.XXXXXX")
+trap 'rm -rf "${PATCHED_GOROOT_DIR}"' EXIT
+GO_TARBALL="${PATCHED_GOROOT_DIR}/go${GO_VERSION}.darwin-${GO_HOST_ARCH}.tar.gz"
+curl -fsSL --retry 3 --retry-delay 2 \
+  "https://go.dev/dl/go${GO_VERSION}.darwin-${GO_HOST_ARCH}.tar.gz" \
+  -o "${GO_TARBALL}"
+tar -xzf "${GO_TARBALL}" -C "${PATCHED_GOROOT_DIR}"
+rm -f "${GO_TARBALL}"
+PATCH_FILE="$(pwd)/.ci/patches/go-${GO_VERSION}-tls-no-sig-algs-cert.patch"
+(cd "${PATCHED_GOROOT_DIR}/go" && git apply "${PATCH_FILE}")
+export GOROOT="${PATCHED_GOROOT_DIR}/go"
+export PATH="${GOROOT}/bin:${PATH}"
+export GOTOOLCHAIN="local"
+go version
 
 go mod download
 # Module downloads must not change the committed dependency lockfiles.

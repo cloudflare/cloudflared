@@ -1,6 +1,7 @@
 package prechecks
 
 import (
+	"crypto/tls"
 	"net"
 	"time"
 
@@ -109,6 +110,13 @@ type Report struct {
 
 // Config controls the behavior of a pre-check Run().
 type Config struct {
+	// EdgeTLSConfigs is a read-only snapshot of the tunnel's effective TLS configs.
+	// Standalone diagnostics leave it nil to use the supplied CA file or default trust.
+	EdgeTLSConfigs map[connection.Protocol]*tls.Config
+
+	// ProbeServerName overrides the built-in probe server name when non-empty.
+	ProbeServerName string
+
 	// Region is the optional cloudflared --region flag value. When non-empty
 	// the pre-check probes the regional edge hostnames instead of the global ones.
 	Region string

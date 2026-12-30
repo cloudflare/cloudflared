@@ -71,6 +71,13 @@ func (s *sessionManager) RegisterSession(request *UDPSessionRegistrationDatagram
 	if err := s.limiter.Acquire(management.UDP.String()); err != nil {
 		return nil, ErrSessionRegistrationRateLimited
 	}
+	// Release the flow if registration exits before the session is stored and owned by UnregisterSession.
+	registered := false
+	defer func() {
+		if !registered {
+			s.limiter.Release()
+		}
+	}()
 
 	// Attempt to bind the UDP socket for the new session
 	origin, err := s.originDialer.DialUDP(request.Dest)
@@ -88,6 +95,7 @@ func (s *sessionManager) RegisterSession(request *UDPSessionRegistrationDatagram
 		s.metrics,
 		s.log)
 	s.sessions[request.RequestID] = session
+	registered = true
 	return session, nil
 }
 
@@ -106,10 +114,12 @@ func (s *sessionManager) UnregisterSession(requestID RequestID) {
 	defer s.mutex.Unlock()
 	// Get the session and make sure to close it if it isn't already closed
 	session, exists := s.sessions[requestID]
-	if exists {
-		// We ignore any errors when attempting to close the session
-		_ = session.Close()
+	if !exists {
+		// Only registered sessions hold a flow, so there is nothing to release
+		return
 	}
+	// We ignore any errors when attempting to close the session
+	_ = session.Close()
 	delete(s.sessions, requestID)
 	s.limiter.Release()
 }

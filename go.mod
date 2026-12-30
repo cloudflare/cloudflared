@@ -1,6 +1,6 @@
 module github.com/cloudflare/cloudflared
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/cloudflare/backoff v0.0.0-20240920015135-e46b80a3a7d0
@@ -104,4 +104,4 @@ replace github.com/prometheus/golang_client => github.com/prometheus/golang_clie
 
 replace gopkg.in/yaml.v3 => gopkg.in/yaml.v3 v3.0.1
 
-replace github.com/quic-go/quic-go => github.com/cloudflare/quic-go v0.0.0-20261201204347-3d60640f24e2 // cloudflare/v0.66.0
+replace github.com/quic-go/quic-go => github.com/cloudflare/quic-go v0.66.0-cf.4 // cloudflare/v0.66.0

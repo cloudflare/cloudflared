@@ -131,7 +131,9 @@ func (fs *featureSelector) datagramVersion() DatagramVersion {
 }
 
 func (fs *featureSelector) shouldEnableTunnelBootstrap(percentage uint32) bool {
-	return slices.Contains(fs.cliFeatures, FeatureTunnelBootstrap) || fs.accountEnabled(percentage)
+	return fs.postQuantumMode() == PostQuantumStrict ||
+		slices.Contains(fs.cliFeatures, FeatureTunnelBootstrap) ||
+		fs.accountEnabled(percentage)
 }
 
 // prechecksSkip returns whether prechecks are enabled via DNS flag.

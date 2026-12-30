@@ -1,9 +1,17 @@
 #!/usr/bin/env python
+import pytest
+
 from conftest import CfdModes
 from constants import METRICS_PORT
 from util import LOGGER, start_cloudflared, start_quicktunnel, wait_tunnel_ready, wait_quicktunnel_ready, get_quicktunnel_url, send_requests
 
+skip_live_quick_tunnel = pytest.mark.skip(
+    reason="Temporarily disabled while newly provisioned Quick Tunnel hostnames fail DNS resolution"
+)
+
+
 class TestQuickTunnels:
+    @skip_live_quick_tunnel
     def test_quick_tunnel(self, tmp_path, component_tests_config):
         config = component_tests_config(cfd_mode=CfdModes.QUICK)
         LOGGER.debug(config)
@@ -13,6 +21,7 @@ class TestQuickTunnels:
             wait_quicktunnel_ready(url)
             send_requests(url, 3, True)
 
+    @skip_live_quick_tunnel
     def test_quick_tunnel_url(self, tmp_path, component_tests_config):
         config = component_tests_config(cfd_mode=CfdModes.QUICK)
         LOGGER.debug(config)

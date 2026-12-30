@@ -2,6 +2,7 @@ package v3_test
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -33,7 +34,10 @@ func TestRegisterSession(t *testing.T) {
 		DefaultDialer:   testDefaultDialer,
 		TCPWriteTimeout: 0,
 	}, &log)
-	manager := v3.NewSessionManager(&noopMetrics{}, &log, originDialerService, cfdflow.NewLimiter(0))
+	flowLimiterMock := mocks.NewMockLimiter(gomock.NewController(t))
+	flowLimiterMock.EXPECT().Acquire("udp").Return(nil).Times(1)
+	flowLimiterMock.EXPECT().Release().Times(1)
+	manager := v3.NewSessionManager(&noopMetrics{}, &log, originDialerService, flowLimiterMock)
 
 	request := v3.UDPSessionRegistrationDatagram{
 		RequestID:        testRequestID,
@@ -71,7 +75,8 @@ func TestRegisterSession(t *testing.T) {
 		t.Fatalf("session's do not match: %v != %v", session.ID(), sessionGet.ID())
 	}
 
-	// Remove the session
+	// Remove the session; unregistering again must not release another flow.
+	manager.UnregisterSession(request.RequestID)
 	manager.UnregisterSession(request.RequestID)
 
 	// Get session should fail
@@ -126,3 +131,25 @@ func TestRegisterSessionRateLimit(t *testing.T) {
 	_, err := manager.RegisterSession(&request, &noopEyeball{})
 	require.ErrorIs(t, err, v3.ErrSessionRegistrationRateLimited)
 }
+
+func TestRegisterSession_DialFailureReleasesFlow(t *testing.T) {
+	t.Parallel()
+
+	log := zerolog.Nop()
+	dialErr := errors.New("network is unreachable")
+	limiter := cfdflow.NewLimiter(1)
+	manager := v3.NewSessionManager(&noopMetrics{}, &log, errUDPDialer{err: dialErr}, limiter)
+	request := v3.UDPSessionRegistrationDatagram{
+		RequestID:        testRequestID,
+		Dest:             netip.MustParseAddrPort("127.0.0.1:5000"),
+		IdleDurationHint: 5 * time.Second,
+	}
+
+	_, err := manager.RegisterSession(&request, &noopEyeball{})
+	require.ErrorIs(t, err, dialErr)
+	require.NoError(t, limiter.Acquire("tcp"))
+}
+
+type errUDPDialer struct{ err error }
+
+func (d errUDPDialer) DialUDP(netip.AddrPort) (net.Conn, error) { return nil, d.err }
