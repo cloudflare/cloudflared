@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -206,45 +207,94 @@ func TestStreamLogs_DropsWhenStopped(t *testing.T) {
 // Validate that a client can stop and start streaming again on the same connection
 func TestLogs_StopAndStartAgain(t *testing.T) {
 	t.Parallel()
-	logger := &Logger{Log: &noopLogger}
-	mgmt := New("management.argotunnel.com", false, "1.1.1.1:80", uuid.Nil, "", &noopLogger, logger)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The request context of a hijacked connection doesn't end with the test
-		reqCtx, reqCancel := context.WithCancel(r.Context())
-		defer reqCancel()
-		defer context.AfterFunc(ctx, reqCancel)()
-		mgmt.ServeHTTP(w, r.WithContext(reqCtx))
-	}))
-	defer server.Close()
-	client, _, err := websocket.Dial(ctx, server.URL+"/logs?access_token="+validToken, nil) // nolint: bodyclose // Dial documents that the body never needs to be closed
-	require.NoError(t, err)
-	defer func() { _ = client.Close(websocket.StatusNormalClosure, "") }()
+	logger, client, _ := dialLogs(t)
 
-	start := &EventStartStreaming{ClientEvent: ClientEvent{Type: StartStreaming}}
-	stop := &EventStopStreaming{ClientEvent: ClientEvent{Type: StopStreaming}}
-	requireSessions := func(expected int) {
-		t.Helper()
-		require.Eventually(t, func() bool { return logger.ActiveSessions() == expected }, 5*time.Second, time.Millisecond)
-	}
-
-	// Stopping before starting does nothing
-	require.NoError(t, WriteEvent(client, ctx, stop))
+	// Stopping before starting leaves the session inactive
+	requireStop(t, logger, client)
 	for round := range 3 {
-		require.NoError(t, WriteEvent(client, ctx, start))
-		requireSessions(1)
+		requireStart(t, logger, client, nil)
 		for i := range 5 {
 			message := fmt.Sprintf("round %d log %d", round, i)
 			_, err := fmt.Fprintf(logger, `{"level":"info","message":%q}`, message)
 			require.NoError(t, err)
 			requireLog(t, client, message)
 		}
-		// Stopping twice is the same as stopping once
-		require.NoError(t, WriteEvent(client, ctx, stop))
-		require.NoError(t, WriteEvent(client, ctx, stop))
-		requireSessions(0)
+		// Stopping again leaves the session inactive too
+		requireStop(t, logger, client)
+		requireStop(t, logger, client)
 	}
+}
+
+// Validate that log events still queued at a stop aren't sent when the client starts again before they are read
+func TestLogs_DropsQueuedWhenStartedAgain(t *testing.T) {
+	t.Parallel()
+	logger, client, _ := dialLogs(t)
+	const large = 8 << 20
+	client.SetReadLimit(2 * large)
+	requireStart(t, logger, client, nil)
+	logger.mu.RLock()
+	require.Len(t, logger.sessions, 1)
+	session := logger.sessions[0]
+	logger.mu.RUnlock()
+
+	// This one is larger than the socket buffers, so the next one stays queued until the client reads the rest of it
+	session.Insert(&Log{Level: Info, Message: strings.Repeat("a", large)})
+	_, reader, err := client.Reader(t.Context())
+	require.NoError(t, err)
+	session.Insert(&Log{Level: Info, Message: "before"})
+
+	requireStop(t, logger, client)
+	level := Error
+	requireStart(t, logger, client, &StreamingFilters{Level: &level})
+	session.Insert(&Log{Level: Error, Message: "after"})
+	_, err = io.Copy(io.Discard, reader)
+	require.NoError(t, err)
+	requireLog(t, client, "after")
+}
+
+// dialLogs connects a client to the logs endpoint. The returned channel is closed when the request ends. The context of
+// a hijacked request isn't cancelled by net/http when the client closes the connection.
+func dialLogs(t *testing.T) (*Logger, *websocket.Conn, <-chan struct{}) {
+	t.Helper()
+	logger := &Logger{Log: &noopLogger}
+	mgmt := New("management.argotunnel.com", false, "1.1.1.1:80", uuid.Nil, "", &noopLogger, logger)
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		mgmt.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if tcpConn, ok := conn.(*net.TCPConn); ok {
+				// Keeps the system from growing the buffer, so that a client that doesn't read holds up the server
+				_ = tcpConn.SetReadBuffer(64 << 10)
+			}
+			return conn, err
+		},
+	}
+	client, _, err := websocket.Dial(t.Context(), server.URL+"/logs?access_token="+validToken, &websocket.DialOptions{ // nolint: bodyclose // Dial documents that the body never needs to be closed
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close(websocket.StatusNormalClosure, "") })
+	return logger, client, done
+}
+
+// requireStart starts streaming and waits until the session is active
+func requireStart(t *testing.T, logger *Logger, client *websocket.Conn, filters *StreamingFilters) {
+	t.Helper()
+	start := &EventStartStreaming{ClientEvent: ClientEvent{Type: StartStreaming}, Filters: filters}
+	require.NoError(t, WriteEvent(client, t.Context(), start))
+	require.Eventually(t, func() bool { return logger.ActiveSessions() == 1 }, 5*time.Second, time.Millisecond)
+}
+
+// requireStop stops streaming and waits until the session is inactive
+func requireStop(t *testing.T, logger *Logger, client *websocket.Conn) {
+	t.Helper()
+	require.NoError(t, WriteEvent(client, t.Context(), &EventStopStreaming{ClientEvent: ClientEvent{Type: StopStreaming}}))
+	require.Eventually(t, func() bool { return logger.ActiveSessions() == 0 }, 5*time.Second, time.Millisecond)
 }
 
 // requireLog reads the next event and expects it to be a single log with the message

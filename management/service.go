@@ -312,6 +312,14 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				// Stop the current session for the current actor who requested it
 				session.Stop()
 				m.logger.Remove(session)
+				// Nothing is added to the listener anymore. Drop what is left, so that it isn't sent if the client starts
+				// streaming again before streamLogs gets to it.
+				for len(session.listener) > 0 {
+					select {
+					case <-session.listener:
+					default:
+					}
+				}
 			case UnknownClientEventType:
 				fallthrough
 			default:
