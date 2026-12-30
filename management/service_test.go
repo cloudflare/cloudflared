@@ -252,6 +252,21 @@ func TestLogs_DropsQueuedWhenStartedAgain(t *testing.T) {
 	requireLog(t, client, "after")
 }
 
+// Validate that nothing is left running when the client closes the connection while there are no log events to send
+func TestLogs_EndsWhenClientCloses(t *testing.T) {
+	t.Parallel()
+	logger, client, done := dialLogs(t)
+	requireStart(t, logger, client, nil)
+
+	require.NoError(t, client.Close(websocket.StatusNormalClosure, ""))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "expected the request to end with the connection")
+	}
+	assert.Equal(t, 0, logger.ActiveSessions())
+}
+
 // dialLogs connects a client to the logs endpoint. The returned channel is closed when the request ends. The context of
 // a hijacked request isn't cancelled by net/http when the client closes the connection.
 func dialLogs(t *testing.T) (*Logger, *websocket.Conn, <-chan struct{}) {

@@ -255,7 +255,11 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	events := make(chan *ClientEvent)
-	go m.readEvents(c, ctx, events)
+	go func() {
+		// Reading only ends with the connection, so end everything else that belongs to it too
+		defer cancel()
+		m.readEvents(c, ctx, events)
+	}()
 
 	// Send a heartbeat ping to hold the connection open even if not streaming.
 	ping := time.NewTicker(15 * time.Second)
