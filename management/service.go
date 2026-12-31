@@ -129,7 +129,9 @@ func (m *ManagementService) getHostDetails(w http.ResponseWriter, r *http.Reques
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
-	json.NewEncoder(w).Encode(getHostDetailsResponse)
+	if err := json.NewEncoder(w).Encode(getHostDetailsResponse); err != nil {
+		m.log.Debug().Err(err).Msg("unable to write host details")
+	}
 }
 
 func (m *ManagementService) getLabel() string {
@@ -152,7 +154,7 @@ func getPrivateIP(addr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	localAddr := conn.LocalAddr().String()
 	host, _, err := net.SplitHostPort(localAddr)
 	return host, err
@@ -182,14 +184,19 @@ func (m *ManagementService) readEvents(c *websocket.Conn, ctx context.Context, e
 	}
 }
 
-// streamLogs will begin the process of reading from the Session listener and write the log events to the client.
+// streamLogs will begin the process of reading from the Session listener and write the log events to the client. It runs
+// for as long as the connection does, and waits while the session has no log events or isn't streaming.
 func (m *ManagementService) streamLogs(c *websocket.Conn, ctx context.Context, session *session) {
-	for session.Active() {
+	for {
 		select {
 		case <-ctx.Done():
 			session.Stop()
 			return
 		case event := <-session.listener:
+			if !session.Active() {
+				// Drop what was left in the listener when the client stopped streaming
+				continue
+			}
 			err := WriteEvent(c, ctx, &EventLog{
 				ServerEvent: ServerEvent{Type: Logs},
 				Logs:        []*Log{event},
@@ -204,8 +211,6 @@ func (m *ManagementService) streamLogs(c *websocket.Conn, ctx context.Context, s
 				session.Stop()
 				return
 			}
-		default:
-			// No messages to send
 		}
 	}
 }
@@ -233,17 +238,6 @@ func (m *ManagementService) canStartStream(session *session) bool {
 	return true
 }
 
-// parseFilters will check the ClientEvent for start_streaming and assign filters if provided to the session
-func (m *ManagementService) parseFilters(c *websocket.Conn, event *ClientEvent, session *session) bool {
-	// Expect the first incoming request
-	startEvent, ok := IntoClientEvent[EventStartStreaming](event, StartStreaming)
-	if !ok {
-		return false
-	}
-	session.Filters(startEvent.Filters)
-	return true
-}
-
 // Management Streaming Logs accept handler
 func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -255,12 +249,17 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 		m.log.Debug().Msgf("management handshake: %s", err.Error())
 		return
 	}
-	// Make sure the connection is closed if other go routines fail to close the connection after completing.
-	defer c.Close(websocket.StatusInternalError, "")
+	// Make sure the connection is closed if other go routines fail to close the connection after completing. The error
+	// doesn't matter, since most of the time the connection is already closed.
+	defer func() { _ = c.Close(websocket.StatusInternalError, "") }()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	events := make(chan *ClientEvent)
-	go m.readEvents(c, ctx, events)
+	go func() {
+		// Reading only ends with the connection, so end everything else that belongs to it too
+		defer cancel()
+		m.readEvents(c, ctx, events)
+	}()
 
 	// Send a heartbeat ping to hold the connection open even if not streaming.
 	ping := time.NewTicker(15 * time.Second)
@@ -282,12 +281,15 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 
 	session := newSession(logWindow, claims.Actor, cancel)
 	defer m.logger.Remove(session)
+	go m.streamLogs(c, ctx, session)
 
 	for {
 		select {
 		case <-ctx.Done():
 			m.log.Debug().Msgf("management logs: context cancelled")
-			c.Close(websocket.StatusNormalClosure, "context closed")
+			if err := c.Close(websocket.StatusNormalClosure, "context closed"); err != nil {
+				m.log.Debug().Err(err).Msg("management logs: unable to close the connection after the context was cancelled")
+			}
 			return
 		case event := <-events:
 			switch event.Type {
@@ -296,7 +298,7 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				// Expect the first incoming request
 				startEvent, ok := IntoClientEvent[EventStartStreaming](event, StartStreaming)
 				if !ok {
-					m.log.Warn().Msgf("expected start_streaming as first recieved event")
+					m.log.Warn().Msgf("expected start_streaming as first received event")
 					m.log.Err(c.Close(StatusInvalidCommand, reasonInvalidCommand)).Send()
 					return
 				}
@@ -308,13 +310,20 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				session.Filters(startEvent.Filters)
 				m.logger.Listen(session)
 				m.log.Debug().Msgf("Streaming logs")
-				go m.streamLogs(c, ctx, session)
 				continue
 			case StopStreaming:
 				idle.Reset(idleTimeout)
 				// Stop the current session for the current actor who requested it
 				session.Stop()
 				m.logger.Remove(session)
+				// Nothing is added to the listener anymore. Drop what is left, so that it isn't sent if the client starts
+				// streaming again before streamLogs gets to it.
+				for len(session.listener) > 0 {
+					select {
+					case <-session.listener:
+					default:
+					}
+				}
 			case UnknownClientEventType:
 				fallthrough
 			default:
@@ -327,9 +336,15 @@ func (m *ManagementService) logs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
-			go c.Ping(ctx)
+			go func() {
+				if err := c.Ping(ctx); err != nil {
+					m.log.Debug().Err(err).Msg("management logs: heartbeat ping failed")
+				}
+			}()
 		case <-idle.C:
-			c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded)
+			if err := c.Close(StatusIdleLimitExceeded, reasonIdleLimitExceeded); err != nil {
+				m.log.Debug().Err(err).Msg("management logs: unable to close the idle connection")
+			}
 			return
 		}
 	}
