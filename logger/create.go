@@ -163,6 +163,10 @@ func createFromContext(
 	)
 
 	log := newZerolog(loggerConfig)
+	// Route the standard library's global logger (used by dependencies such as
+	// quic-go via log.Printf) through cloudflared's logger so that every line
+	// honors the configured output format and level.
+	RedirectStandardLogger(log)
 	if incompatibleFlagsSet := logFile != "" && logDirectory != ""; incompatibleFlagsSet {
 		log.Error().Msgf("Your config includes values for both %s (%s) and %s (%s), but they are incompatible. %s takes precedence.", cfdflags.LogFile, logFile, logDirectoryFlagName, logDirectory, cfdflags.LogFile)
 	}
