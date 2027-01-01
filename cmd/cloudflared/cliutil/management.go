@@ -15,6 +15,7 @@ import (
 	"github.com/cloudflare/cloudflared/cfapi"
 	cfdflags "github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
 	"github.com/cloudflare/cloudflared/credentials"
+	"github.com/cloudflare/cloudflared/logger"
 )
 
 // Error definitions for management token operations
@@ -80,5 +81,6 @@ func CreateStderrLogger(c *cli.Context) *zerolog.Logger {
 		}
 	}
 	log := zerolog.New(writer).With().Timestamp().Logger().Level(level)
+	logger.RedirectStandardLogger(&log)
 	return &log
 }
