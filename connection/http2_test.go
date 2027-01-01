@@ -586,6 +586,47 @@ func TestServeTCP_RateLimited(t *testing.T) {
 	wg.Wait()
 }
 
+func TestWriteRespHeadersContentLengthByStatus(t *testing.T) {
+	tests := []struct {
+		name                    string
+		status                  int
+		wantContentLengthHeader bool
+	}{
+		{"ok", http.StatusOK, true},
+		{"not modified", http.StatusNotModified, false},
+		{"no content", http.StatusNoContent, false},
+		{"continue", http.StatusContinue, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			log := zerolog.Nop()
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+			respWriter, err := NewHTTP2RespWriter(req, recorder, TypeHTTP, &log)
+			require.NoError(t, err)
+
+			headers := http.Header{
+				"Content-Length": {"1234"},
+				"X-Test":         {"value"},
+			}
+			require.NoError(t, respWriter.WriteRespHeaders(test.status, headers))
+
+			result := recorder.Result()
+			defer func() { _ = result.Body.Close() }()
+			if test.wantContentLengthHeader {
+				require.Equal(t, []string{"1234"}, result.Header.Values("Content-Length"))
+			} else {
+				require.Empty(t, result.Header.Values("Content-Length"))
+			}
+
+			userHeaders, err := DeserializeHeaders(result.Header.Get(CanonicalResponseUserHeaders))
+			require.NoError(t, err)
+			require.Contains(t, userHeaders, HTTPHeader{Name: "Content-Length", Value: "1234"})
+			require.Contains(t, userHeaders, HTTPHeader{Name: "X-Test", Value: "value"})
+		})
+	}
+}
+
 func benchmarkServeHTTP(b *testing.B, test testRequest) {
 	http2Conn, edgeConn := newTestHTTP2Connection()
 
