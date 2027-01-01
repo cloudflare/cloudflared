@@ -249,7 +249,7 @@ func (rp *http2RespWriter) WriteRespHeaders(status int, header http.Header) erro
 		// lowercase headers for simplicity check
 		h2name := strings.ToLower(name)
 
-		if h2name == "content-length" {
+		if h2name == "content-length" && contentLengthAllowedForStatus(status) {
 			// This header has meaning in HTTP/2 and will be used by the edge,
 			// so it should be sent *also* as an HTTP/2 response header.
 			dest[name] = values
@@ -286,6 +286,10 @@ func (rp *http2RespWriter) WriteRespHeaders(status int, header http.Header) erro
 
 	rp.statusWritten = true
 	return nil
+}
+
+func contentLengthAllowedForStatus(status int) bool {
+	return status >= http.StatusOK && status != http.StatusNoContent && status != http.StatusNotModified
 }
 
 func (rp *http2RespWriter) Header() http.Header {
