@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -399,4 +400,98 @@ func (o *testErrOrigin) Write(p []byte) (n int, err error) {
 
 func (o *testErrOrigin) Close() error {
 	return nil
+}
+
+type migrateCountingMetrics struct {
+	noopMetrics
+	migrated atomic.Int32
+}
+
+func (m *migrateCountingMetrics) MigrateFlow(uint8) {
+	m.migrated.Add(1)
+}
+
+func TestSessionMigrate_AfterClose(t *testing.T) {
+	defer leaktest.Check(t)()
+	log := zerolog.Nop()
+	origin, server := net.Pipe()
+	defer origin.Close()
+	defer server.Close()
+
+	metrics := &migrateCountingMetrics{}
+	eyeball1 := newMockEyeball()
+	session := v3.NewSession(testRequestID, 2*time.Second, origin, testOriginAddr, testLocalAddr, &eyeball1, metrics, &log)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- session.Serve(t.Context())
+	}()
+
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	eyeball2 := newMockEyeball()
+	eyeball2.connID = 1
+	migrated := make(chan struct{})
+	go func() {
+		session.Migrate(&eyeball2, t.Context(), &log)
+		close(migrated)
+	}()
+
+	select {
+	case <-migrated:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Migrate blocked after session closed")
+	}
+
+	if got := session.ConnectionID(); got != eyeball1.ID() {
+		t.Fatalf("expected ConnectionID to remain %d after migrating closed session, got %d", eyeball1.ID(), got)
+	}
+	if got := metrics.migrated.Load(); got != 0 {
+		t.Fatalf("expected MigrateFlow not to be recorded after session close, got %d", got)
+	}
+}
+
+func TestSessionMigrate_ConcurrentClose(t *testing.T) {
+	defer leaktest.Check(t)()
+	log := zerolog.Nop()
+
+	for range 20 {
+		origin, server := net.Pipe()
+		eyeball1 := newMockEyeball()
+		session := v3.NewSession(testRequestID, 2*time.Second, origin, testOriginAddr, testLocalAddr, &eyeball1, &noopMetrics{}, &log)
+
+		serveDone := make(chan error, 1)
+		go func() {
+			serveDone <- session.Serve(t.Context())
+		}()
+
+		eyeball2 := newMockEyeball()
+		eyeball2.connID = 1
+		migrateDone := make(chan struct{})
+		go func() {
+			session.Migrate(&eyeball2, t.Context(), &log)
+			close(migrateDone)
+		}()
+
+		if err := session.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-migrateDone:
+		case <-time.After(1 * time.Second):
+			t.Fatal("Migrate blocked while session was closing")
+		}
+		select {
+		case <-serveDone:
+		case <-time.After(1 * time.Second):
+			t.Fatal("Serve blocked while session was closing")
+		}
+
+		_ = origin.Close()
+		_ = server.Close()
+	}
 }
